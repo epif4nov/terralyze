@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import { init, use } from "echarts/core";
 import { BarChart } from "echarts/charts";
-import { GridComponent } from "echarts/components";
+import { GridComponent, TooltipComponent, DataZoomComponent } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import type { Operation } from "./log";
 
-use([BarChart, GridComponent, CanvasRenderer]);
+use([BarChart, GridComponent, TooltipComponent, DataZoomComponent, CanvasRenderer]);
 const pageSize = 12;
 export function Timeline({
   operations,
@@ -19,6 +19,9 @@ export function Timeline({
   const jumpRef = useRef(jump);
   jumpRef.current = jump;
   const rows = operations.slice(page * pageSize, (page + 1) * pageSize);
+  const timed = operations.filter(op => op.duration_ms !== null && op.start && op.end);
+  const origin = timed.reduce((min, op) => Math.min(min, Date.parse(op.start!)), Infinity);
+  const end = timed.reduce((max, op) => Math.max(max, Date.parse(op.end!)), -Infinity);
   useEffect(() => {
     if (!host.current || !operations.length) return;
     const visible = operations.slice(page * pageSize, (page + 1) * pageSize);
@@ -26,14 +29,16 @@ export function Timeline({
       (op) => op.duration_ms !== null && op.start && op.end,
     );
     if (!valid.length) return;
-    const origin = Math.min(...valid.map((op) => Date.parse(op.start!)));
     const chart = init(host.current);
     chart.setOption({
-      grid: { top: 16, right: 24, bottom: 38, left: 85 },
+      grid: { top: 16, right: 24, bottom: 70, left: 85 },
+      tooltip: { trigger: "item", renderMode: "richText" },
+      dataZoom: [{ type: "slider", xAxisIndex: 0, filterMode: "none", bottom: 4 }],
       xAxis: {
         type: "value",
         name: "с",
         min: 0,
+        max: Math.max(1, (end - origin) / 1000),
         splitLine: { lineStyle: { color: "#e5ecf2" } },
       },
       yAxis: {
@@ -46,6 +51,7 @@ export function Timeline({
           type: "bar",
           stack: "time",
           silent: true,
+          tooltip: { show: false },
           itemStyle: { color: "transparent" },
           data: valid.map((op) => (Date.parse(op.start!) - origin) / 1000),
         },
@@ -54,6 +60,7 @@ export function Timeline({
           stack: "time",
           barMaxWidth: 17,
           data: valid.map((op) => ({
+            name: op.resource + " · " + op.action + " · " + op.duration_ms + " мс",
             value: op.duration_ms! / 1000,
             itemStyle: {
               color: op.status === "error" ? "#be435c" : "#167b70",
@@ -73,19 +80,19 @@ export function Timeline({
       resize.disconnect();
       chart.dispose();
     };
-  }, [operations, page]);
+  }, [operations, page, origin, end]);
   return (
     <section id="operations">
       <h2>Последовательность операций</h2>
       {!rows.length && <p>В логе нет распознанных операций.</p>}
       {rows.some((op) => op.duration_ms !== null) && (
         <>
-          <p>Секунды от первого начала на этой странице</p>
+          <p>Секунды от начала наблюдаемых операций · {new Date(origin).toISOString()}</p>
           <div
             ref={host}
             style={{
               height:
-                64 + 28 * rows.filter((op) => op.duration_ms !== null).length,
+                100 + 28 * rows.filter((op) => op.duration_ms !== null).length,
             }}
           />
         </>

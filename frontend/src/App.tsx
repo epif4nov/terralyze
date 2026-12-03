@@ -27,6 +27,8 @@ function App() {
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const working = useRef(false);
+  const cancelCurrent = useRef<() => void>(() => {});
+  useEffect(() => () => cancelCurrent.current(), []);
   useEffect(() => {
     if (!result) return;
     const id = setTimeout(
@@ -74,6 +76,10 @@ function App() {
           new URL("./prepare.worker.ts", import.meta.url),
           { type: "module" },
         );
+        cancelCurrent.current = () => {
+          worker.terminate();
+          reject(new DOMException("Анализ отменён.", "AbortError"));
+        };
         worker.onmessage = ({ data }) => {
           worker.terminate();
           data.error ? reject(Error(data.error)) : resolve(data.result);
@@ -86,6 +92,8 @@ function App() {
       });
       const analysis = await new Promise<Analysis>((resolve, reject) => {
         const xhr = new XMLHttpRequest();
+        cancelCurrent.current = () => xhr.abort();
+        xhr.onabort = () => reject(new DOMException("Анализ отменён.", "AbortError"));
         xhr.open("POST", "/api/analyze");
         xhr.responseType = "json";
         xhr.timeout = 180000;
@@ -129,9 +137,14 @@ function App() {
       setResult({ analysis, prepared });
       setStatus("");
     } catch (e) {
-      setStatus("");
-      setError(e instanceof Error ? e.message : "Не удалось обработать файл.");
+      if (e instanceof DOMException && e.name === "AbortError") {
+        setStatus("Анализ отменён.");
+      } else {
+        setStatus("");
+        setError(e instanceof Error ? e.message : "Не удалось обработать файл.");
+      }
     } finally {
+      cancelCurrent.current = () => {};
       working.current = false;
       setBusy(false);
     }
@@ -190,6 +203,7 @@ function App() {
                 Очистить
               </button>
             )}
+            {busy && <button onClick={() => cancelCurrent.current()}>Отменить анализ</button>}
           </div>
         </section>
         <div role="status">{status}</div>

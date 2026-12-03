@@ -2,6 +2,20 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { prepare, inspectLine } from "../src/log.ts";
 
+test("Невалидная дата и одинаковые начала повторных попыток", async () => {
+  const start = JSON.stringify({ type: "apply_start", "@timestamp": "2026-02-30T00:00:00Z", hook: { resource: {addr:"a"} } });
+  const result = await prepare(new Blob([start+"\n"+start]));
+  assert.equal(result.events.length, 2);
+  assert.equal(result.operations.length, 2);
+  assert.equal(result.events[0].timestamp, undefined);
+  assert.equal(result.operations[0].duration_ms, null);
+});
+
+test("Чувствительные значения скрываются по признаку sensitive", () => {
+  const value = inspectLine('{"output":{"sensitive":true,"value":"control-secret"}}');
+  assert.doesNotMatch(value.raw, /control-secret/);
+});
+
 test("UTC, ресурсы, перекрывающиеся операции и пропущенные границы", async () => {
   const hook = (resource, type, timestamp) =>
     JSON.stringify({

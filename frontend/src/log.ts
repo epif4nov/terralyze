@@ -7,6 +7,7 @@ export type LogEvent = {
   severity: Severity;
   message: string;
   resource: string;
+  timestamp?: string;
   startByte: number;
   endByte: number;
 };
@@ -44,7 +45,9 @@ export function inspectLine(raw: string) {
   const end = raw.lastIndexOf(closing);
   try {
     const value = JSON.parse(raw.slice(jsonStart, end + 1), (key, v) =>
-      secretName.test(key)
+      v && typeof v === "object" && v.sensitive === true
+        ? { sensitive: true, value: "[REDACTED]" }
+        : secretName.test(key)
         ? "[REDACTED]"
         : typeof v === "string"
           ? maskText(v)
@@ -71,10 +74,14 @@ function time(value: unknown): string | undefined {
   )
     return;
   const ms = Date.parse(value);
+  const date = value.slice(0, 10);
+  const calendar = new Date(date + "T00:00:00Z");
+  if (!Number.isFinite(calendar.getTime()) || calendar.toISOString().slice(0, 10) !== date) return;
   if (Number.isFinite(ms)) return new Date(ms).toISOString();
 }
 
 export async function prepare(file: Blob) {
+  if (file.size > 100_000_000) throw Error("Размер файла превышает 100 МБ.");
   const reader = file.stream().getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
   const encoder = new TextEncoder();
@@ -147,7 +154,8 @@ export async function prepare(file: Blob) {
         "",
     );
     const last = events.at(-1);
-    if (previous === safe.raw && last) {
+    const operationRecord = /^(apply|provision|refresh|ephemeral_op)_(start|complete|errored)$/.test(String(record?.type ?? ""));
+    if (previous === safe.raw && last && !operationRecord && !textOp) {
       last.line_end = line;
       last.repeat_count++;
       return;
@@ -161,6 +169,7 @@ export async function prepare(file: Blob) {
       repeat_count: 1,
       severity,
       resource,
+      timestamp: stamp,
       message,
       startByte,
       endByte,

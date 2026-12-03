@@ -15,6 +15,7 @@ const labels = {
 const pageSize = 40;
 function Tree({ value, label = "JSON" }: { value: unknown; label?: string }) {
   const [open, setOpen] = useState(label === "JSON");
+  const [visible, setVisible] = useState(50);
   if (value === null || typeof value !== "object")
     return (
       <div className="leaf">
@@ -28,9 +29,10 @@ function Tree({ value, label = "JSON" }: { value: unknown; label?: string }) {
         {label} · {entries.length}
       </summary>
       {open &&
-        entries.map(([key, child]) => (
+        entries.slice(0, visible).map(([key, child]) => (
           <Tree key={key} label={key} value={child} />
         ))}
+      {open && entries.length > visible && <button onClick={() => setVisible(visible + 50)}>Ещё 50 полей</button>}
     </details>
   );
 }
@@ -46,6 +48,7 @@ export function Results({
   const [page, setPage] = useState(0);
   const [selected, select] = useState<LogEvent>();
   const [detail, setDetail] = useState<ReturnType<typeof inspectLine>>();
+  const [copyStatus, setCopyStatus] = useState("");
   const items = useMemo(() => {
     const term = query.trim().toLowerCase();
     return data.events.filter(
@@ -57,6 +60,7 @@ export function Results({
   useEffect(() => {
     let current = true;
     setDetail(undefined);
+    setCopyStatus("");
     if (selected)
       data.blob
         .slice(selected.startByte, selected.endByte)
@@ -166,7 +170,18 @@ export function Results({
         {selected && detail && (
           <aside>
             <h3>Строка {selected.line_no}</h3>
+            <p>Время · {selected.timestamp || "нет данных"}</p>
+            <p>Ресурс · {selected.resource || "нет данных"}</p>
             <pre>{detail.raw}</pre>
+            <button onClick={async () => {
+              try {
+                await navigator.clipboard.writeText(detail.raw);
+                setCopyStatus("Скопировано");
+              } catch {
+                setCopyStatus("Копирование недоступно. Выделите текст строки вручную.");
+              }
+            }}>Копировать строку</button>
+            <p role="status">{copyStatus}</p>
             {detail.warning && <p role="status">{detail.warning}</p>}
             {detail.value !== undefined && (
               <Tree key={selected.event_id} value={detail.value} />
