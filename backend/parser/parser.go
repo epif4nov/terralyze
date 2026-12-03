@@ -39,6 +39,10 @@ type Event struct {
 	Resource     string          `json:"resource,omitempty"`
 	JSON         json.RawMessage `json:"json,omitempty"`
 	ParseWarning string          `json:"parse_warning,omitempty"`
+	OperationID  string          `json:"operation_id,omitempty"`
+	Type         string          `json:"-"`
+	Action       string          `json:"-"`
+	Provisioner  string          `json:"-"`
 }
 
 func Parse(input io.Reader, emit func(Event) error) error {
@@ -101,10 +105,11 @@ func splitLine(data []byte, atEOF bool) (int, []byte, error) {
 }
 
 var (
-	ansi         = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
-	textTime     = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)\s+`)
-	textLevel    = regexp.MustCompile(`(?i)^(?:\[(TRACE|DEBUG|INFO|WARN|WARNING|ERROR)\]\s*|(?:ERROR|WARNING|WARN|INFO):\s*)`)
-	textResource = regexp.MustCompile(`(?:^|\bwith\s+)((?:[\w-]+(?:\[(?:"(?:\\.|[^"\\])*"|\d+)\])?\.)+[\w-]+(?:\[(?:"(?:\\.|[^"\\])*"|\d+)\])?)(?:[:,]|\s*$)`)
+	ansi          = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
+	textTime      = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)\s+`)
+	textLevel     = regexp.MustCompile(`(?i)^(?:\[(TRACE|DEBUG|INFO|WARN|WARNING|ERROR)\]\s*|(?:ERROR|WARNING|WARN|INFO):\s*)`)
+	textResource  = regexp.MustCompile(`(?:^|\bwith\s+)((?:[\w-]+(?:\[(?:"(?:\\.|[^"\\])*"|\d+)\])?\.)+[\w-]+(?:\[(?:"(?:\\.|[^"\\])*"|\d+)\])?)(?:[:,]|\s*$)`)
+	textOperation = regexp.MustCompile(`(?i)^([^:]+):\s+(Creating|Modifying|Destroying|Reading|Creation complete|Modifications complete|Destruction complete|Read complete)\b`)
 )
 
 type resourceAddress struct {
@@ -118,7 +123,9 @@ type uiRecord struct {
 	Type      string `json:"type"`
 	UI        string `json:"ui"`
 	Hook      struct {
-		Resource resourceAddress `json:"resource"`
+		Resource    resourceAddress `json:"resource"`
+		Action      string          `json:"action"`
+		Provisioner string          `json:"provisioner"`
 	} `json:"hook"`
 	Change struct {
 		Resource resourceAddress `json:"resource"`
@@ -142,6 +149,9 @@ func parseLine(line string, number int) (Event, error) {
 			return Event{}, ErrUnsupportedUI
 		}
 		event.JSON = json.RawMessage(line)
+		event.Type = record.Type
+		event.Action = record.Hook.Action
+		event.Provisioner = record.Hook.Provisioner
 		event.Message = first(record.Message, record.Diagnostic.Summary, record.Type, line)
 		event.Severity = severity(first(record.Diagnostic.Severity, record.Level))
 		event.Timestamp = timestamp(record.Timestamp)
@@ -159,6 +169,32 @@ func parseLine(line string, number int) (Event, error) {
 	}
 	if match := textResource.FindStringSubmatch(body); match != nil {
 		event.Resource = match[1]
+	}
+	if match := textOperation.FindStringSubmatch(body); match != nil {
+		event.Resource = match[1]
+		verb := strings.ToLower(match[2])
+		event.Type = "apply_start"
+		if strings.Contains(verb, "complete") {
+			event.Type = "apply_complete"
+		}
+		switch {
+		case strings.HasPrefix(verb, "creat"):
+			event.Action = "create"
+		case strings.HasPrefix(verb, "modif"):
+			event.Action = "update"
+		case strings.HasPrefix(verb, "destr"):
+			event.Action = "delete"
+		case strings.HasPrefix(verb, "read"):
+			event.Action = "read"
+		}
+	}
+	if index := strings.IndexByte(body, '{'); index >= 0 {
+		var value json.RawMessage
+		if err := json.NewDecoder(strings.NewReader(body[index:])).Decode(&value); err == nil {
+			event.JSON = value
+		} else {
+			event.ParseWarning = "Некорректный фрагмент JSON"
+		}
 	}
 	return event, nil
 }

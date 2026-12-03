@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -32,6 +33,7 @@ type errorResponse struct {
 
 func NewHandler() http.Handler {
 	mux := http.NewServeMux()
+	store := newStore()
 	active := make(chan struct{}, 1)
 	mux.HandleFunc("POST /api/analyze", func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -41,12 +43,15 @@ func NewHandler() http.Handler {
 			writeError(w, 429, "analysis_busy", "Дождитесь завершения другого анализа.")
 			return
 		}
-		analyze(w, r)
+		analyze(w, r, store)
 	})
+	mux.HandleFunc("GET /api/analyses/{id}/{kind}", store.serve)
+	mux.HandleFunc("GET /api/analyses/{id}/events/{event}", store.serve)
+	mux.HandleFunc("DELETE /api/analyses/{id}", store.serve)
 	return mux
 }
 
-func analyze(w http.ResponseWriter, r *http.Request) {
+func analyze(w http.ResponseWriter, r *http.Request, store *sessionStore) {
 	r.Body = http.MaxBytesReader(w, r.Body, parser.MaxFileBytes+multipartAllowance)
 	defer r.Body.Close()
 	if r.ContentLength > parser.MaxFileBytes+multipartAllowance {
@@ -80,9 +85,24 @@ func analyze(w http.ResponseWriter, r *http.Request) {
 	}
 
 	summary := map[string]int{"error": 0, "warning": 0, "info": 0}
+	builder, err := newBuilder()
+	if err != nil {
+		writeError(w, 500, "internal_error", "Не удалось создать анализ.")
+		return
+	}
+	committed := false
+	defer func() {
+		builder.file.Close()
+		if !committed {
+			os.Remove(builder.file.Name())
+		}
+	}()
 	err = parser.Parse(part, func(event parser.Event) error {
+		if err := r.Context().Err(); err != nil {
+			return err
+		}
 		summary[event.Severity] += event.RepeatCount
-		return nil
+		return builder.add(event)
 	})
 	if err != nil {
 		writeInputError(w, err)
@@ -97,11 +117,23 @@ func analyze(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if err := builder.flush(); err != nil {
+		writeInputError(w, err)
+		return
+	}
+	if err := builder.file.Close(); err != nil {
+		writeError(w, 500, "internal_error", "Не удалось сохранить анализ.")
+		return
+	}
+	analysisID := id()
+	expires := time.Now().UTC().Add(15 * time.Minute)
+	store.put(analysisID, &session{expires: expires, path: builder.file.Name(), ops: builder.ops})
+	committed = true
 	writeJSON(w, http.StatusCreated, uploadResponse{
-		AnalysisID:   id(),
-		ExpiresAt:    time.Now().UTC().Add(15 * time.Minute),
+		AnalysisID:   analysisID,
+		ExpiresAt:    expires,
 		Summary:      summary,
-		Capabilities: map[string]bool{"json": false, "operations": false},
+		Capabilities: map[string]bool{"json": builder.hasJSON, "operations": len(builder.ops) > 0},
 	})
 }
 
@@ -114,6 +146,8 @@ func writeInputError(w http.ResponseWriter, err error) {
 		writeError(w, 415, "unsupported_format", "Загрузите текстовый файл в кодировке UTF-8.")
 	case errors.Is(err, parser.ErrUnsupportedUI):
 		writeError(w, 415, "unsupported_format", "Эта версия формата Terraform JSONL не поддерживается.")
+	case errors.Is(err, errStorageLimit):
+		writeError(w, 422, "analysis_limit_exceeded", "Превышен лимит анализа.")
 	case errors.Is(err, parser.ErrLineTooLong):
 		writeError(w, 422, "analysis_limit_exceeded", "Длина строки превышает 1 МиБ.")
 	case errors.Is(err, parser.ErrTooManyEvents):

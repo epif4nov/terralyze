@@ -1,20 +1,26 @@
-import { useEffect, useMemo, useState } from "react";
-import {
-  inspectLine,
-  type Prepared,
-  type Severity,
-  type LogEvent,
-} from "./log";
+import { useEffect, useRef, useState } from "react";
+import type { Operation, Severity } from "./log";
 import { Timeline } from "./Timeline";
 
-const labels = {
+type Event = {
+  event_id: string;
+  line_no: number;
+  line_end: number;
+  repeat_count: number;
+  severity: Severity;
+  message: string;
+  resource?: string;
+  timestamp?: string;
+  json?: unknown;
+  parse_warning?: string;
+};
+type Page<T> = { items: T[]; next_cursor: string | null };
+const labels: Record<Severity, string> = {
   error: "Ошибки",
   warning: "Предупреждения",
   info: "Информация",
 };
-const pageSize = 40;
 function Tree({ value, label = "JSON" }: { value: unknown; label?: string }) {
-  const [open, setOpen] = useState(label === "JSON");
   const [visible, setVisible] = useState(50);
   if (value === null || typeof value !== "object")
     return (
@@ -24,73 +30,217 @@ function Tree({ value, label = "JSON" }: { value: unknown; label?: string }) {
     );
   const entries = Object.entries(value);
   return (
-    <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details open={label === "JSON" || undefined}>
       <summary>
         {label} · {entries.length}
       </summary>
-      {open &&
-        entries.slice(0, visible).map(([key, child]) => (
-          <Tree key={key} label={key} value={child} />
-        ))}
-      {open && entries.length > visible && <button onClick={() => setVisible(visible + 50)}>Ещё 50 полей</button>}
+      {entries.slice(0, visible).map(([key, child]) => (
+        <Tree key={key} label={key} value={child} />
+      ))}
+      {entries.length > visible && (
+        <button onClick={() => setVisible(visible + 50)}>Ещё 50 полей</button>
+      )}
     </details>
   );
 }
 export function Results({
-  data,
+  analysisId,
   summary,
+  onExpired,
 }: {
-  data: Prepared;
+  analysisId: string;
   summary: Record<Severity, number>;
+  onExpired: () => void;
 }) {
   const [level, setLevel] = useState("");
   const [query, setQuery] = useState("");
-  const [page, setPage] = useState(0);
-  const [selected, select] = useState<LogEvent>();
-  const [detail, setDetail] = useState<ReturnType<typeof inspectLine>>();
-  const [copyStatus, setCopyStatus] = useState("");
-  const problemEvents = useMemo(() => data.events.filter(e => e.severity !== "info"), [data]);
-  const items = useMemo(() => {
-    const term = query.trim().toLowerCase();
-    return data.events.filter(
-      (e) =>
-        (!level || e.severity === level) &&
-        (!term || (e.message + " " + e.resource).toLowerCase().includes(term)),
-    );
-  }, [data, level, query]);
+  const [applied, setApplied] = useState("");
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [history, setHistory] = useState<(string | null)[]>([]);
+  const [events, setEvents] = useState<Page<Event>>({
+    items: [],
+    next_cursor: null,
+  });
+  const [problems, setProblems] = useState<Event[]>([]);
+  const [problemCount, setProblemCount] = useState(0);
+  const [selected, setSelected] = useState<Event>();
+  const [operations, setOperations] = useState<Operation[]>([]);
+  const [opsCursor, setOpsCursor] = useState<string | null>(null);
+  const [opsNext, setOpsNext] = useState<string | null>(null);
+  const [error, setError] = useState("");
+  const expired = useRef(onExpired);
+  expired.current = onExpired;
+  const base = "/api/analyses/" + encodeURIComponent(analysisId);
+  async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
+    const response = await fetch(base + path, { signal, cache: "no-store" });
+    if (response.status === 410) {
+      expired.current();
+      throw new Error("Срок анализа истёк.");
+    }
+    if (!response.ok)
+      throw new Error("Не удалось получить результаты анализа.");
+    return response.json();
+  }
   useEffect(() => {
-    let current = true;
-    setDetail(undefined);
-    setCopyStatus("");
-    if (selected)
-      data.blob
-        .slice(selected.startByte, selected.endByte)
-        .text()
-        .then((line) => {
-          if (current) setDetail(inspectLine(line));
-        });
-    return () => {
-      current = false;
-    };
-  }, [selected, data]);
-  function jump(id: string) {
-    const index = data.events.findIndex((e) => e.event_id === id);
-    if (index < 0) return;
-    setLevel("");
-    setQuery("");
-    setPage(Math.floor(index / pageSize));
-    select(data.events[index]);
-    requestAnimationFrame(() =>
-      document
-        .getElementById("event-" + id)
-        ?.scrollIntoView({ block: "center" }),
-    );
+    if (query === applied) return;
+    const timer = setTimeout(() => {
+      setApplied(query);
+      setCursor(null);
+      setHistory([]);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [query, applied]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({ limit: "40" });
+    if (level) params.set("level", level);
+    if (applied) params.set("query", applied);
+    if (cursor) params.set("cursor", cursor);
+    get<Page<Event>>("/events?" + params, controller.signal)
+      .then((result) => {
+        setEvents(result);
+        setError("");
+      })
+      .catch((e) => {
+        if (e.name !== "AbortError") setError(e.message);
+      });
+    return () => controller.abort();
+  }, [analysisId, level, applied, cursor]);
+  useEffect(() => {
+    const controller = new AbortController();
+    Promise.all([
+      get<Page<Event>>("/events?level=error&limit=20", controller.signal),
+      get<Page<Event>>("/events?level=warning&limit=20", controller.signal),
+    ])
+      .then(([errors, warnings]) => {
+        const combined = [...errors.items, ...warnings.items].sort(
+          (a, b) => a.line_no - b.line_no,
+        );
+        setProblems(combined.slice(0, 20));
+        setProblemCount(summary.error + summary.warning);
+      })
+      .catch((e) => {
+        if (e.name !== "AbortError") setError(e.message);
+      });
+    return () => controller.abort();
+  }, [analysisId]);
+  useEffect(() => {
+    const controller = new AbortController();
+    const params = new URLSearchParams({ limit: "500" });
+    if (opsCursor) params.set("cursor", opsCursor);
+    get<Page<Operation>>("/operations?" + params, controller.signal)
+      .then((p) => {
+        setOperations(p.items);
+        setOpsNext(p.next_cursor);
+      })
+      .catch((e) => {
+        if (e.name !== "AbortError") setError(e.message);
+      });
+    return () => controller.abort();
+  }, [analysisId, opsCursor]);
+  async function selectEvent(id: string) {
+    try {
+      setSelected(await get<Event>("/events/" + encodeURIComponent(id)));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
+  async function jump(id: string) {
+    try {
+      const target = await get<Event>("/events/" + encodeURIComponent(id));
+      setLevel("");
+      setQuery("");
+      setApplied("");
+      setSelected(target);
+      let current: string | null = null;
+      const prior: (string | null)[] = [];
+      do {
+        const params = new URLSearchParams({ limit: "40" });
+        if (current) params.set("cursor", current);
+        const page = await get<Page<Event>>("/events?" + params);
+        if (page.items.some((item) => item.event_id === id)) {
+          setHistory(prior);
+          setCursor(current);
+          setEvents(page);
+          document.getElementById("events")?.scrollIntoView();
+          return;
+        }
+        prior.push(current);
+        current = page.next_cursor;
+      } while (current);
+    } catch (e) {
+      setError((e as Error).message);
+    }
   }
   return (
     <>
-      <Timeline operations={data.operations} jump={jump} />
-      <div className="analysis-middle"><section className="json-panel"><h2>JSON-данные</h2>{selected && detail ? <><p>Строка {selected.line_no} · {selected.resource || "ресурс не указан"}</p><pre>{detail.raw}</pre>{detail.warning && <p role="status">{detail.warning}</p>}<button onClick={async () => { try { await navigator.clipboard.writeText(detail.raw); setCopyStatus("Скопировано"); } catch { setCopyStatus("Копирование недоступно. Выделите текст вручную."); } }}>Копировать строку</button><p role="status">{copyStatus}</p>{detail.value !== undefined && <Tree key={selected.event_id} value={detail.value} />}</> : <p>Выберите событие, чтобы посмотреть его данные.</p>}</section>
-      <section className="problems"><h2>Проблемы и важные события</h2>{problemEvents.slice(0,20).map(e => <button className={"problem " + e.severity} key={e.event_id} onClick={() => jump(e.event_id)}><b>{e.severity === "error" ? "Ошибка" : "Предупреждение"} · строка {e.line_no}</b><span>{e.message}</span></button>)}{problemEvents.length > 20 && <p>Ещё событий: {problemEvents.length - 20}. Используйте фильтр ниже.</p>}{!summary.error && !summary.warning && <p>Ошибок и предупреждений не найдено.</p>}</section></div>
+      {error && <p role="alert">{error}</p>}
+      <Timeline
+        key={opsCursor ?? "first"}
+        operations={operations}
+        jump={jump}
+      />
+      {opsNext && (
+        <button onClick={() => setOpsCursor(opsNext)}>
+          Следующие операции
+        </button>
+      )}
+      {opsCursor && (
+        <button onClick={() => setOpsCursor(null)}>К первым операциям</button>
+      )}
+      <div className="analysis-middle">
+        <section className="json-panel">
+          <h2>JSON-данные</h2>
+          {selected ? (
+            <>
+              <p>
+                Строка {selected.line_no} ·{" "}
+                {selected.resource || "ресурс не указан"}
+              </p>
+              <pre>{selected.message}</pre>
+              {selected.parse_warning && (
+                <p role="status">{selected.parse_warning}</p>
+              )}
+              {selected.json !== undefined && (
+                <Tree key={selected.event_id} value={selected.json} />
+              )}
+              <button
+                onClick={() =>
+                  navigator.clipboard.writeText(
+                    selected.json === undefined
+                      ? selected.message
+                      : JSON.stringify(selected.json, null, 2),
+                  )
+                }
+              >
+                Копировать строку
+              </button>
+            </>
+          ) : (
+            <p>Выберите событие, чтобы посмотреть его данные.</p>
+          )}
+        </section>
+        <section className="problems">
+          <h2>Проблемы и важные события</h2>
+          {problems.map((e) => (
+            <button
+              className={"problem " + e.severity}
+              key={e.event_id}
+              onClick={() => jump(e.event_id)}
+            >
+              <b>
+                {e.severity === "error" ? "Ошибка" : "Предупреждение"} · строка{" "}
+                {e.line_no}
+              </b>
+              <span>{e.message}</span>
+            </button>
+          ))}
+          {problemCount > problems.length && (
+            <p>Всего сообщений: {problemCount}. Используйте фильтр ниже.</p>
+          )}
+          {!problemCount && <p>Ошибок и предупреждений не найдено.</p>}
+        </section>
+      </div>
       <div className="metrics">
         {(Object.keys(labels) as Severity[]).map((key) => (
           <button
@@ -98,8 +248,8 @@ export function Results({
             key={key}
             onClick={() => {
               setLevel(key);
-              setPage(0);
-              select(undefined);
+              setCursor(null);
+              setHistory([]);
             }}
           >
             <span>{labels[key]}</span>
@@ -114,43 +264,43 @@ export function Results({
             aria-label="Поиск по событиям"
             placeholder="Поиск по сообщению или ресурсу"
             value={query}
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setPage(0);
-              select(undefined);
-            }}
+            onChange={(e) => setQuery(e.target.value)}
           />
           <select
             aria-label="Уровень события"
             value={level}
             onChange={(e) => {
               setLevel(e.target.value);
-              setPage(0);
-              select(undefined);
+              setCursor(null);
+              setHistory([]);
             }}
           >
             <option value="">Все уровни</option>
-            {Object.entries(labels).map(([v, name]) => (
-              <option key={v} value={v}>
+            {Object.entries(labels).map(([key, name]) => (
+              <option key={key} value={key}>
                 {name}
               </option>
             ))}
           </select>
         </div>
-        {!items.length && <p>Подходящих событий нет.</p>}
-        {items.slice(page * pageSize, (page + 1) * pageSize).map((e) => (
+        {!events.items.length && <p>Подходящих событий нет.</p>}
+        {events.items.map((e) => (
           <button
             id={"event-" + e.event_id}
             className={"event " + e.severity}
             key={e.event_id}
-            aria-pressed={e === selected}
-            onClick={() => select(e)}
+            aria-pressed={e.event_id === selected?.event_id}
+            onClick={() => selectEvent(e.event_id)}
           >
             <span>
               Стр. {e.line_no}
               {e.repeat_count > 1 && "–" + e.line_end}
             </span>
-            <time>{e.timestamp ? new Date(e.timestamp).toLocaleString("ru-RU") : "Нет времени"}</time>
+            <time>
+              {e.timestamp
+                ? new Date(e.timestamp).toLocaleString("ru-RU")
+                : "Нет времени"}
+            </time>
             <b>{e.severity.toUpperCase()}</b>
             <span>
               {e.message}
@@ -158,15 +308,24 @@ export function Results({
             </span>
           </button>
         ))}
-        {items.length > pageSize && (
+        {(history.length > 0 || events.next_cursor) && (
           <nav>
-            <button disabled={!page} onClick={() => setPage(page - 1)}>
+            <button
+              disabled={!history.length}
+              onClick={() => {
+                setCursor(history[history.length - 1]);
+                setHistory(history.slice(0, -1));
+              }}
+            >
               Назад
             </button>
-            {page + 1} / {Math.ceil(items.length / pageSize)}
+            {history.length + 1}
             <button
-              disabled={(page + 1) * pageSize >= items.length}
-              onClick={() => setPage(page + 1)}
+              disabled={!events.next_cursor}
+              onClick={() => {
+                setHistory([...history, cursor]);
+                setCursor(events.next_cursor);
+              }}
             >
               Далее
             </button>

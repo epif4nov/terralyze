@@ -42,9 +42,11 @@ func redactValue(value any) any {
 }
 
 func redactEvent(event *Event) {
-	event.Message = redactText(event.Message)
+	originalJSON := string(event.JSON)
+	messageIsJSON := event.Message == string(event.JSON) && len(event.JSON) > 0
 	event.Resource = redactText(event.Resource)
 	if len(event.JSON) == 0 {
+		event.Message = redactText(event.Message)
 		return
 	}
 	decoder := json.NewDecoder(strings.NewReader(string(event.JSON)))
@@ -52,12 +54,20 @@ func redactEvent(event *Event) {
 	var value any
 	if err := decoder.Decode(&value); err != nil {
 		event.JSON = nil
+		event.Message = redactText(event.Message)
 		return
 	}
 	safe, err := json.Marshal(redactValue(value))
 	if err != nil {
 		event.JSON = nil
+		event.Message = redactText(event.Message)
 		return
 	}
 	event.JSON = safe
+	if messageIsJSON {
+		event.Message = string(safe)
+	} else if originalJSON != "" {
+		event.Message = strings.ReplaceAll(event.Message, originalJSON, string(safe))
+	}
+	event.Message = redactText(event.Message)
 }
