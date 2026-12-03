@@ -47,6 +47,7 @@ func Parse(input io.Reader, emit func(Event) error) error {
 	scanner.Buffer(make([]byte, 32<<10), MaxLineBytes+3)
 	scanner.Split(splitLine)
 	count := 0
+	inPrivateKey := false
 	for lineNo := 1; scanner.Scan(); lineNo++ {
 		if reader.N == 0 {
 			return ErrFileTooLarge
@@ -58,13 +59,25 @@ func Parse(input io.Reader, emit func(Event) error) error {
 		if !utf8.Valid(line) || bytes.IndexByte(line, 0) >= 0 {
 			return ErrInvalidText
 		}
-		event, err := parseLine(strings.TrimSpace(ansi.ReplaceAllString(string(line), "")), lineNo)
+		text := strings.TrimSpace(ansi.ReplaceAllString(string(line), ""))
+		if strings.Contains(text, "-----BEGIN ") && strings.Contains(text, "PRIVATE KEY-----") {
+			inPrivateKey = true
+		}
+		endPrivateKey := strings.Contains(text, "-----END ") && strings.Contains(text, "PRIVATE KEY-----")
+		if inPrivateKey {
+			text = "[REDACTED]"
+		}
+		if endPrivateKey {
+			inPrivateKey = false
+		}
+		event, err := parseLine(text, lineNo)
 		if err != nil {
 			return err
 		}
 		if event.Message == "" {
 			continue
 		}
+		redactEvent(&event)
 		count++
 		if count > MaxEvents {
 			return ErrTooManyEvents

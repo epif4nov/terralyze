@@ -157,7 +157,7 @@ function App() {
   return (
     <>
       <header><div><button aria-label="Переключить меню" aria-expanded={menu} onClick={() => setMenu(!menu)}>☰</button><strong>TerraLyze</strong><span>Анализ логов Terraform</span></div></header>
-      <div className="app-layout"><aside className={"sidebar " + (menu ? "" : "collapsed")}><nav aria-label="Разделы">{["Главная", "Анализ", "Документация", "О проекте"].map(name => <button key={name} aria-current={page === name ? "page" : undefined} onClick={() => setPage(name)}>{menu ? name : name[0]}</button>)}</nav></aside>
+      <div className="app-layout"><aside className={"sidebar " + (menu ? "" : "collapsed")}><nav aria-label="Разделы">{[["Главная", "⌂"], ["Анализ", "◫"], ["Документация", "▤"], ["О проекте", "ⓘ"]].map(([name, icon]) => <button key={name} aria-label={name} title={name} aria-current={page === name ? "page" : undefined} onClick={() => setPage(name)}><span aria-hidden="true">{icon}</span>{menu && <span> {name}</span>}</button>)}</nav></aside>
       <main>
       {page === "Главная" && <div className="home">
         <section
