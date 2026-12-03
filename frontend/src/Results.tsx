@@ -87,6 +87,9 @@ export function Results({
   }
   return (
     <>
+      <Timeline operations={data.operations} jump={jump} />
+      <div className="analysis-middle"><section className="json-panel"><h2>JSON-данные</h2>{selected && detail ? <><p>Строка {selected.line_no} · {selected.resource || "ресурс не указан"}</p><pre>{detail.raw}</pre>{detail.warning && <p role="status">{detail.warning}</p>}<button onClick={async () => { try { await navigator.clipboard.writeText(detail.raw); setCopyStatus("Скопировано"); } catch { setCopyStatus("Копирование недоступно. Выделите текст вручную."); } }}>Копировать строку</button><p role="status">{copyStatus}</p>{detail.value !== undefined && <Tree key={selected.event_id} value={detail.value} />}</> : <p>Выберите событие, чтобы посмотреть его данные.</p>}</section>
+      <section className="problems"><h2>Проблемы и важные события</h2>{data.events.filter(e => e.severity !== "info").slice(0,20).map(e => <button className={"problem " + e.severity} key={e.event_id} onClick={() => jump(e.event_id)}><b>{e.severity === "error" ? "Ошибка" : "Предупреждение"} · строка {e.line_no}</b><span>{e.message}</span></button>)}{!summary.error && !summary.warning && <p>Ошибок и предупреждений не найдено.</p>}</section></div>
       <div className="metrics">
         {(Object.keys(labels) as Severity[]).map((key) => (
           <button
@@ -104,7 +107,7 @@ export function Results({
         ))}
       </div>
       <section id="events">
-        <h2>События лога</h2>
+        <h2>Логи — структурированный вид</h2>
         <div className="filters">
           <input
             aria-label="Поиск по событиям"
@@ -167,29 +170,7 @@ export function Results({
             </button>
           </nav>
         )}
-        {selected && detail && (
-          <aside>
-            <h3>Строка {selected.line_no}</h3>
-            <p>Время · {selected.timestamp || "нет данных"}</p>
-            <p>Ресурс · {selected.resource || "нет данных"}</p>
-            <pre>{detail.raw}</pre>
-            <button onClick={async () => {
-              try {
-                await navigator.clipboard.writeText(detail.raw);
-                setCopyStatus("Скопировано");
-              } catch {
-                setCopyStatus("Копирование недоступно. Выделите текст строки вручную.");
-              }
-            }}>Копировать строку</button>
-            <p role="status">{copyStatus}</p>
-            {detail.warning && <p role="status">{detail.warning}</p>}
-            {detail.value !== undefined && (
-              <Tree key={selected.event_id} value={detail.value} />
-            )}
-          </aside>
-        )}
       </section>
-      <Timeline operations={data.operations} jump={jump} />
     </>
   );
 }

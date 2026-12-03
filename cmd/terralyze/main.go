@@ -3,14 +3,19 @@ package main
 import (
 	"log"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/epif4nov/terralyze/backend/api"
 )
 
 func main() {
+	addr := os.Getenv("TERRALYZE_ADDR")
+	if addr == "" {
+		addr = "127.0.0.1:8080"
+	}
 	server := http.Server{
-		Addr:              "127.0.0.1:8080",
+		Addr:              addr,
 		Handler:           api.NewHandler(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       2 * time.Minute,

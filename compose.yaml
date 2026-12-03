@@ -1,0 +1,13 @@
+services:
+  api:
+    build:
+      context: .
+      target: api
+  web:
+    build:
+      context: .
+      target: web
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:8080:80"

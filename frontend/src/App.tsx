@@ -20,6 +20,9 @@ function release(id: string) {
 }
 
 function App() {
+  const [page, setPage] = useState("Главная");
+  const [menu, setMenu] = useState(true);
+  const [completedAt, setCompletedAt] = useState<Date>();
   const [file, setFile] = useState<File>();
   const [result, setResult] = useState<Result>();
   const [busy, setBusy] = useState(false);
@@ -135,6 +138,8 @@ function App() {
         xhr.send(form);
       });
       setResult({ analysis, prepared });
+      setCompletedAt(new Date());
+      setPage("Анализ");
       setStatus("");
     } catch (e) {
       if (e instanceof DOMException && e.name === "AbortError") {
@@ -151,13 +156,10 @@ function App() {
   }
   return (
     <>
-      <header>
-        <div>
-          <strong>TerraLyze</strong>
-          <span>Анализ логов Terraform</span>
-        </div>
-      </header>
+      <header><div><button aria-label="Переключить меню" aria-expanded={menu} onClick={() => setMenu(!menu)}>☰</button><strong>TerraLyze</strong><span>Анализ логов Terraform</span></div></header>
+      <div className="app-layout"><aside className={"sidebar " + (menu ? "" : "collapsed")}><nav aria-label="Разделы">{["Главная", "Анализ", "Документация", "О проекте"].map(name => <button key={name} aria-current={page === name ? "page" : undefined} onClick={() => setPage(name)}>{menu ? name : name[0]}</button>)}</nav></aside>
       <main>
+      {page === "Главная" && <div className="home">
         <section
           className="upload"
           onDragOver={(e) => e.preventDefault()}
@@ -208,12 +210,12 @@ function App() {
         </section>
         <div role="status">{status}</div>
         {error && <p role="alert">{error}</p>}
-        {result && (
+        <details className="instructions"><summary>Как пользоваться инструментом?</summary><p>Выберите лог .log или .txt размером до 100 МБ и нажмите «Анализировать». После обработки откроются события и диаграмма операций.</p></details>
+        {result && completedAt && <button className="last-analysis" onClick={() => setPage("Анализ")}>Последний анализ · {completedAt.toLocaleString("ru-RU")}</button>}
+        </div>}
+        {page === "Анализ" && !result && <section><h1>Анализ</h1><p>Загрузите файл на главной странице.</p><button onClick={() => setPage("Главная")}>Загрузить лог</button></section>}
+        {page === "Анализ" && result && (
           <div className="workspace">
-            <nav className="sections" aria-label="Разделы анализа">
-              <a href="#events">События лога</a>
-              <a href="#operations">Операции</a>
-            </nav>
             <div className="content">
               <Results
                 data={result.prepared}
@@ -222,7 +224,9 @@ function App() {
             </div>
           </div>
         )}
-      </main>
+      {page === "Документация" && <section className="prose"><h1>Документация</h1><h2>Назначение</h2><p>TerraLyze помогает исследовать события и операции Terraform.</p><h2>Получение и загрузка логов</h2><p>Сохраните вывод Terraform в текстовый файл .log или .txt. Поддерживаются текстовые сообщения и JSONL machine-readable UI. Максимальный размер — 100 МБ, строка — до 1 МиБ.</p><h2>Анализ</h2><p>Загрузите файл на главной странице. Используйте поиск и фильтр уровня для поиска событий. Нажмите строку, чтобы открыть JSON, или операцию, чтобы перейти к её событиям. Диаграмма показывает операции с известным началом и концом.</p><h2>Безопасность</h2><p>Перед отправкой браузер маскирует некоторые известные типы секретов. Автоматическое маскирование не гарантирует обнаружение всех чувствительных данных. Используйте заранее обезличенные логи. Результат хранится в памяти вкладки до 15 минут.</p></section>}
+      {page === "О проекте" && <section className="prose"><h1>О проекте</h1><p>TerraLyze — инструмент для анализа логов Terraform.</p><ul><li><b>Назначение.</b> Помощь в разборе ошибок и долгих операций.</li><li><b>Проблема.</b> Поиск причин в больших текстовых логах требует времени.</li><li><b>Возможности.</b> Сводка, фильтры, JSON и временная диаграмма. Стек — Go, React и ECharts.</li><li><b>Команда.</b> Проект разрабатывается в рамках проектного обучения УрФУ.</li></ul></section>}
+      </main></div>
     </>
   );
 }
