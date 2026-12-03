@@ -1,0 +1,55 @@
+{
+  "analyze": {
+    "analysis_id": "e29f7136a0cd4f67824e5c901b2d8af3",
+    "expires_at": "2026-12-03T08:15:00Z",
+    "summary": {"error": 2, "warning": 0, "info": 0},
+    "capabilities": {"json": true, "operations": true}
+  },
+  "events": {
+    "items": [
+      {
+        "event_id": "evt-17",
+        "line_no": 17,
+        "line_end": 18,
+        "repeat_count": 2,
+        "severity": "error",
+        "message": "Превышена квота",
+        "timestamp": "2026-12-03T07:59:54Z",
+        "resource": "example_instance.demo",
+        "operation_id": "op-1"
+      }
+    ],
+    "next_cursor": null
+  },
+  "event_detail": {
+    "event_id": "evt-17",
+    "line_no": 17,
+    "line_end": 18,
+    "repeat_count": 2,
+    "severity": "error",
+    "message": "Превышена квота",
+    "timestamp": "2026-12-03T07:59:54Z",
+    "resource": "example_instance.demo",
+    "operation_id": "op-1",
+    "json": {"code": "QuotaExceeded", "token": "[REDACTED]"}
+  },
+  "operations": {
+    "items": [
+      {
+        "operation_id": "op-1",
+        "resource": "example_instance.demo",
+        "action": "create",
+        "status": "error",
+        "end": "2026-12-03T07:59:54Z",
+        "duration_ms": null,
+        "event_ids": ["evt-17"]
+      }
+    ],
+    "next_cursor": null
+  },
+  "error": {
+    "code": "file_too_large",
+    "message": "Размер файла превышает 100 МБ.",
+    "request_id": "req-42"
+  }
+}
