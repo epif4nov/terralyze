@@ -67,3 +67,16 @@ func TestLimitsAndUnsupportedVersion(t *testing.T) {
 		t.Errorf("unsupported UI: %v", err)
 	}
 }
+
+func TestHCLBlockStartIsNotMalformedJSON(t *testing.T) {
+	line := `  + resource "terraform_data" "demo" {`
+	err := Parse(strings.NewReader(line), func(event Event) error {
+		if event.Message != strings.TrimSpace(line) || event.ParseWarning != "" || len(event.JSON) != 0 {
+			t.Fatalf("HCL block was treated as JSON: %+v", event)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

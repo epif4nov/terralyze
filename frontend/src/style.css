@@ -273,3 +273,27 @@ header { background:var(--header); } header>div { max-width:none; justify-conten
 .event { grid-template-columns: 90px 160px 90px minmax(0, 1fr); }
 .event time { font-size: 13px; }
 @media (max-width: 700px) { .event { grid-template-columns: 60px minmax(90px, 1fr) 70px; } .event span:last-child { grid-column: 1 / -1; } }
+
+/* TerraLyze brand */
+:root { --background:#f7f5fb; --surface:#fff; --ink:#1A1713; --accent:#7E4BEE; --border:#e7e1f1; --header:#1A1713; color:var(--ink); background:var(--background); font-family:Inter,system-ui,sans-serif; }
+header { background:var(--header); }
+.primary,.upload button:only-of-type { background:#7E4BEE; border-color:#7E4BEE; }
+.upload .primary:hover:enabled,.upload button:only-of-type:hover:enabled { background:#6637ce; }
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible { outline-color:#7E4BEE; }
+.event[aria-pressed=true] { background:#efe9fc; }
+.sidebar button[aria-current=page] { background:#efe9fc; color:#7E4BEE; }
+.sections a:hover { background:#efe9fc; }
+
+.brand { display:inline-flex; align-items:center; gap:10px; color:#fff; }
+.brand svg { width:32px; height:32px; fill:none; stroke:#fff; stroke-width:5; stroke-linecap:round; stroke-linejoin:round; }
+.brand svg circle { fill:#7E4BEE; stroke:none; }
+h1 { font-size:2.125rem; font-weight:700; letter-spacing:0.01em; }
+h2 { font-size:1.75rem; font-weight:700; letter-spacing:0.01em; }
+h3 { font-size:1.5rem; font-weight:700; letter-spacing:0.01em; }
+h4 { font-size:1.125rem; font-weight:700; letter-spacing:0.01em; }
+h5 { font-size:0.875rem; font-weight:700; letter-spacing:0.01em; }
+h6 { font-size:0.75rem; font-weight:700; letter-spacing:0.01em; }
+
+.home-logo { display:block; width:92px; height:92px; margin:0 auto 18px; }
+.primary { color:#fff; }
+.metric { background:var(--surface); color:var(--ink); }

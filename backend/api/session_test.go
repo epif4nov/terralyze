@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"mime/multipart"
-	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -15,7 +14,7 @@ import (
 )
 
 func TestSessionLifecycle(t *testing.T) {
-	h := NewHandler()
+	h := handler(testStore(t))
 	var body bytes.Buffer
 	form := multipart.NewWriter(&body)
 	part, _ := form.CreateFormFile("file", "example.log")
@@ -87,14 +86,14 @@ func TestSessionLifecycle(t *testing.T) {
 	}
 }
 func TestExpiredSessionDeletesFile(t *testing.T) {
-	f, err := os.CreateTemp("", "terralyze-expiry-test")
+	store := testStore(t)
+	files, err := store.createFiles()
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := f.Name()
-	f.Close()
-	store := newStore()
-	store.put("test", &session{expires: time.Now().Add(20 * time.Millisecond), path: path})
+	path := files.data.Name()
+	files.close()
+	store.put("test", &session{expires: time.Now().Add(20 * time.Millisecond), files: files})
 	deadline := time.Now().Add(time.Second)
 	for time.Now().Before(deadline) {
 		if _, err := os.Stat(path); os.IsNotExist(err) {
@@ -105,4 +104,16 @@ func TestExpiredSessionDeletesFile(t *testing.T) {
 	t.Fatal("expired file still exists")
 }
 
-var _ = http.MethodGet
+func testStore(t *testing.T) *sessionStore {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := openStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.lock.Close() })
+	return s
+}

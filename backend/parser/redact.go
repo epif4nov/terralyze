@@ -1,17 +1,27 @@
 package parser
 
 import (
-	"encoding/json"
 	"regexp"
 	"strings"
 )
 
-var sensitiveKey = regexp.MustCompile(`(?i)password|passwd|secret|token|authorization|api[_-]?key|private[_-]?key|access[_-]?key|credential|cookie`)
-var sensitiveAssignment = regexp.MustCompile(`(?i)(["']?[a-z0-9_.-]*(?:password|passwd|secret|token|authorization|api[_-]?key|private[_-]?key|access[_-]?key|credential|cookie)[a-z0-9_.-]*["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'[^']*'|[^\s,;}]+)`)
+const secretName = `password|passwd|secret|token|authorization|api[_-]?key|private[_-]?key|access[_-]?key|credential|cookie`
+const assignmentPrefix = `(?i)(["']?[a-z0-9_.-]*(?:` + secretName + `)[a-z0-9_.-]*["']?\s*[:=]\s*)`
+
+var sensitiveKey = regexp.MustCompile(`(?i)` + secretName)
+var sensitiveAssignment = regexp.MustCompile(assignmentPrefix + `(?:"(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;}]+)`)
+var sensitivePrefix = regexp.MustCompile(assignmentPrefix + `$`)
 var authorization = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]+`)
+var credentialURI = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^:/@\s]+:)[^@/\s]+(@)`)
 
 func redactText(value string) string {
-	value = authorization.ReplaceAllString(value, "$1 [REDACTED]")
+	if strings.ContainsAny(value, "bB") {
+		value = authorization.ReplaceAllString(value, "$1 [REDACTED]")
+	}
+	value = credentialURI.ReplaceAllString(value, "${1}[REDACTED]${2}")
+	if !strings.ContainsAny(value, ":=") || !sensitiveKey.MatchString(value) {
+		return value
+	}
 	return sensitiveAssignment.ReplaceAllString(value, "${1}[REDACTED]")
 }
 
@@ -39,35 +49,4 @@ func redactValue(value any) any {
 	default:
 		return value
 	}
-}
-
-func redactEvent(event *Event) {
-	originalJSON := string(event.JSON)
-	messageIsJSON := event.Message == string(event.JSON) && len(event.JSON) > 0
-	event.Resource = redactText(event.Resource)
-	if len(event.JSON) == 0 {
-		event.Message = redactText(event.Message)
-		return
-	}
-	decoder := json.NewDecoder(strings.NewReader(string(event.JSON)))
-	decoder.UseNumber()
-	var value any
-	if err := decoder.Decode(&value); err != nil {
-		event.JSON = nil
-		event.Message = redactText(event.Message)
-		return
-	}
-	safe, err := json.Marshal(redactValue(value))
-	if err != nil {
-		event.JSON = nil
-		event.Message = redactText(event.Message)
-		return
-	}
-	event.JSON = safe
-	if messageIsJSON {
-		event.Message = string(safe)
-	} else if originalJSON != "" {
-		event.Message = strings.ReplaceAll(event.Message, originalJSON, string(safe))
-	}
-	event.Message = redactText(event.Message)
 }

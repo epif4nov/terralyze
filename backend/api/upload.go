@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/epif4nov/terralyze/backend/parser"
@@ -31,9 +32,27 @@ type errorResponse struct {
 	RequestID string `json:"request_id"`
 }
 
-func NewHandler() http.Handler {
+// NewHandler shares the process-wide session budget across callers.
+func NewHandler() http.Handler { return defaultHandler() }
+
+var defaultHandler = sync.OnceValue(func() http.Handler {
+	dir := os.Getenv("TERRALYZE_SESSION_DIR")
+	if dir == "" {
+		base, err := os.UserCacheDir()
+		if err != nil {
+			panic(err)
+		}
+		dir = filepath.Join(base, "terralyze", "sessions")
+	}
+	store, err := openStore(dir)
+	if err != nil {
+		panic(err)
+	}
+	return handler(store)
+})
+
+func handler(store *sessionStore) http.Handler {
 	mux := http.NewServeMux()
-	store := newStore()
 	active := make(chan struct{}, 1)
 	mux.HandleFunc("POST /api/analyze", func(w http.ResponseWriter, r *http.Request) {
 		select {
@@ -85,16 +104,19 @@ func analyze(w http.ResponseWriter, r *http.Request, store *sessionStore) {
 	}
 
 	summary := map[string]int{"error": 0, "warning": 0, "info": 0}
-	builder, err := newBuilder()
+	builder, err := store.newBuilder()
 	if err != nil {
+		if errors.Is(err, errStoreFull) {
+			writeInputError(w, err)
+			return
+		}
 		writeError(w, 500, "internal_error", "Не удалось создать анализ.")
 		return
 	}
 	committed := false
 	defer func() {
-		builder.file.Close()
 		if !committed {
-			os.Remove(builder.file.Name())
+			builder.files.discard()
 		}
 	}()
 	err = parser.Parse(part, func(event parser.Event) error {
@@ -117,17 +139,18 @@ func analyze(w http.ResponseWriter, r *http.Request, store *sessionStore) {
 		return
 	}
 
-	if err := builder.flush(); err != nil {
-		writeInputError(w, err)
+	if err := builder.finish(); err != nil {
+		if errors.Is(err, errStorageLimit) || errors.Is(err, errStoreFull) {
+			writeInputError(w, err)
+		} else {
+			writeError(w, 500, "internal_error", "Не удалось сохранить анализ.")
+		}
 		return
 	}
-	if err := builder.file.Close(); err != nil {
-		writeError(w, 500, "internal_error", "Не удалось сохранить анализ.")
-		return
-	}
+	builder.entries = append(builder.entries, eventIndex{data: int32(builder.written), search: int32(builder.searched)})
 	analysisID := id()
 	expires := time.Now().UTC().Add(15 * time.Minute)
-	store.put(analysisID, &session{expires: expires, path: builder.file.Name(), ops: builder.ops})
+	store.put(analysisID, &session{expires: expires, files: builder.files, entries: builder.entries, ops: builder.ops, bounds: timelineBounds(builder.ops)})
 	committed = true
 	writeJSON(w, http.StatusCreated, uploadResponse{
 		AnalysisID:   analysisID,
@@ -139,6 +162,7 @@ func analyze(w http.ResponseWriter, r *http.Request, store *sessionStore) {
 
 func writeInputError(w http.ResponseWriter, err error) {
 	var bodyLimit *http.MaxBytesError
+	var diskError *os.PathError
 	switch {
 	case errors.Is(err, parser.ErrFileTooLarge), errors.As(err, &bodyLimit):
 		writeTooLarge(w)
@@ -146,6 +170,10 @@ func writeInputError(w http.ResponseWriter, err error) {
 		writeError(w, 415, "unsupported_format", "Загрузите текстовый файл в кодировке UTF-8.")
 	case errors.Is(err, parser.ErrUnsupportedUI):
 		writeError(w, 415, "unsupported_format", "Эта версия формата Terraform JSONL не поддерживается.")
+	case errors.As(err, &diskError):
+		writeError(w, 500, "internal_error", "Не удалось сохранить анализ.")
+	case errors.Is(err, errStoreFull):
+		writeError(w, 503, "storage_full", "Временное хранилище заполнено. Повторите позже.")
 	case errors.Is(err, errStorageLimit):
 		writeError(w, 422, "analysis_limit_exceeded", "Превышен лимит анализа.")
 	case errors.Is(err, parser.ErrLineTooLong):

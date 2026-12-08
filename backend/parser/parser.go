@@ -63,7 +63,11 @@ func Parse(input io.Reader, emit func(Event) error) error {
 		if !utf8.Valid(line) || bytes.IndexByte(line, 0) >= 0 {
 			return ErrInvalidText
 		}
-		text := strings.TrimSpace(ansi.ReplaceAllString(string(line), ""))
+		text := string(line)
+		if strings.IndexByte(text, 0x1b) >= 0 {
+			text = ansi.ReplaceAllString(text, "")
+		}
+		text = strings.TrimSpace(text)
 		if strings.Contains(text, "-----BEGIN ") && strings.Contains(text, "PRIVATE KEY-----") {
 			inPrivateKey = true
 		}
@@ -81,7 +85,6 @@ func Parse(input io.Reader, emit func(Event) error) error {
 		if event.Message == "" {
 			continue
 		}
-		redactEvent(&event)
 		count++
 		if count > MaxEvents {
 			return ErrTooManyEvents
@@ -105,96 +108,133 @@ func splitLine(data []byte, atEOF bool) (int, []byte, error) {
 }
 
 var (
-	ansi          = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
-	textTime      = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)\s+`)
-	textLevel     = regexp.MustCompile(`(?i)^(?:\[(TRACE|DEBUG|INFO|WARN|WARNING|ERROR)\]\s*|(?:ERROR|WARNING|WARN|INFO):\s*)`)
-	textResource  = regexp.MustCompile(`(?:^|\bwith\s+)((?:[\w-]+(?:\[(?:"(?:\\.|[^"\\])*"|\d+)\])?\.)+[\w-]+(?:\[(?:"(?:\\.|[^"\\])*"|\d+)\])?)(?:[:,]|\s*$)`)
-	textOperation = regexp.MustCompile(`(?i)^([^:]+):\s+(Creating|Modifying|Destroying|Reading|Creation complete|Modifications complete|Destruction complete|Read complete)\b`)
+	arrayAssignment = regexp.MustCompile(`[:=]\s*(\[)\s*["{\[\]0-9tfn-]`)
+	ansi            = regexp.MustCompile("\x1b\\[[0-?]*[ -/]*[@-~]")
+	textTime        = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:?\d\d)\s+`)
+	textLevel       = regexp.MustCompile(`(?i)^(?:\[(TRACE|DEBUG|INFO|WARN|WARNING|ERROR)\]\s*|(?:ERROR|WARNING|WARN|INFO):\s*)`)
+	textResource    = regexp.MustCompile(`(?:^|\bwith\s+)((?:[\w-]+(?:\[(?:"(?:\\.|[^"\\])*"|\d+)\])?\.)+[\w-]+(?:\[(?:"(?:\\.|[^"\\])*"|\d+)\])?)(?:[:,]|\s*$)`)
+	textOperation   = regexp.MustCompile(`(?i)^([^:]+):\s+(Creating|Modifying|Destroying|Reading|Creation complete|Modifications complete|Destruction complete|Read complete)\b`)
+	hclBlockStart   = regexp.MustCompile(`(?i)^\s*[+~-]?\s*(?:resource|data)\s+"[^"]+"\s+"[^"]+"\s*\{\s*$`)
 )
 
-type resourceAddress struct {
-	Address string `json:"addr"`
-}
-
-type uiRecord struct {
-	Level     string `json:"@level"`
-	Message   string `json:"@message"`
-	Timestamp string `json:"@timestamp"`
-	Type      string `json:"type"`
-	UI        string `json:"ui"`
-	Hook      struct {
-		Resource    resourceAddress `json:"resource"`
-		Action      string          `json:"action"`
-		Provisioner string          `json:"provisioner"`
-	} `json:"hook"`
-	Change struct {
-		Resource resourceAddress `json:"resource"`
-	} `json:"change"`
-	Diagnostic struct {
-		Severity string `json:"severity"`
-		Summary  string `json:"summary"`
-		Address  string `json:"address"`
-	} `json:"diagnostic"`
+// Read UI metadata from the same redacted tree that is returned as JSON.
+func field(record map[string]any, path ...string) string {
+	for _, key := range path[:len(path)-1] {
+		record, _ = record[key].(map[string]any)
+	}
+	value, _ := record[path[len(path)-1]].(string)
+	return value
 }
 
 func parseLine(line string, number int) (Event, error) {
 	event := Event{ID: strconv.Itoa(number), Line: number, LineEnd: number, RepeatCount: 1, Severity: "info", Message: line}
 	if strings.HasPrefix(line, "{") {
-		var record uiRecord
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
+		var record map[string]any
+		decoder := json.NewDecoder(strings.NewReader(line))
+		decoder.UseNumber()
+		if err := decoder.Decode(&record); err != nil || strings.TrimSpace(line[decoder.InputOffset():]) != "" {
 			event.ParseWarning = "Некорректная запись JSON"
+			event.Message = "[REDACTED]"
 			return event, nil
 		}
-		if record.Type == "version" && record.UI != "" && strings.SplitN(record.UI, ".", 2)[0] != "1" {
+		redactValue(record)
+		event.Type = field(record, "type")
+		if ui := field(record, "ui"); event.Type == "version" && ui != "" && strings.SplitN(ui, ".", 2)[0] != "1" {
 			return Event{}, ErrUnsupportedUI
 		}
-		event.JSON = json.RawMessage(line)
-		event.Type = record.Type
-		event.Action = record.Hook.Action
-		event.Provisioner = record.Hook.Provisioner
-		event.Message = first(record.Message, record.Diagnostic.Summary, record.Type, line)
-		event.Severity = severity(first(record.Diagnostic.Severity, record.Level))
-		event.Timestamp = timestamp(record.Timestamp)
-		event.Resource = first(record.Diagnostic.Address, record.Hook.Resource.Address, record.Change.Resource.Address)
+		safe, err := json.Marshal(record)
+		if err != nil {
+			return Event{}, err
+		}
+		event.JSON = safe
+		event.Action = field(record, "hook", "action")
+		event.Provisioner = field(record, "hook", "provisioner")
+		event.Message = first(field(record, "@message"), field(record, "diagnostic", "summary"), event.Type)
+		if event.Message == "" {
+			event.Message = string(safe)
+		}
+		event.Severity = severity(first(field(record, "diagnostic", "severity"), field(record, "@level")))
+		event.Timestamp = timestamp(field(record, "@timestamp"))
+		event.Resource = first(field(record, "diagnostic", "address"), field(record, "hook", "resource", "addr"), field(record, "change", "resource", "addr"))
 		return event, nil
 	}
 
 	body := strings.TrimSpace(strings.TrimLeft(line, "│╷╵ "))
-	if prefix := textTime.FindString(body); prefix != "" {
-		event.Timestamp = timestamp(strings.TrimSpace(prefix))
-		body = strings.TrimSpace(strings.TrimPrefix(body, prefix))
+	if len(body) >= 20 && body[4] == '-' && body[10] == 'T' {
+		if prefix := textTime.FindString(body); prefix != "" {
+			event.Timestamp = timestamp(strings.TrimSpace(prefix))
+			body = strings.TrimSpace(strings.TrimPrefix(body, prefix))
+		}
 	}
 	if prefix := textLevel.FindString(body); prefix != "" {
 		event.Severity = severity(strings.Trim(prefix, "[]: \t"))
 	}
-	if match := textResource.FindStringSubmatch(body); match != nil {
-		event.Resource = match[1]
-	}
-	if match := textOperation.FindStringSubmatch(body); match != nil {
-		event.Resource = match[1]
-		verb := strings.ToLower(match[2])
-		event.Type = "apply_start"
-		if strings.Contains(verb, "complete") {
-			event.Type = "apply_complete"
-		}
-		switch {
-		case strings.HasPrefix(verb, "creat"):
-			event.Action = "create"
-		case strings.HasPrefix(verb, "modif"):
-			event.Action = "update"
-		case strings.HasPrefix(verb, "destr"):
-			event.Action = "delete"
-		case strings.HasPrefix(verb, "read"):
-			event.Action = "read"
+	if strings.Contains(body, ".") {
+		if match := textResource.FindStringSubmatch(body); match != nil {
+			event.Resource = match[1]
 		}
 	}
-	if index := strings.IndexByte(body, '{'); index >= 0 {
-		var value json.RawMessage
-		if err := json.NewDecoder(strings.NewReader(body[index:])).Decode(&value); err == nil {
-			event.JSON = value
-		} else {
-			event.ParseWarning = "Некорректный фрагмент JSON"
+	if strings.Contains(body, ":") {
+		if match := textOperation.FindStringSubmatch(body); match != nil {
+			event.Resource = match[1]
+			verb := strings.ToLower(match[2])
+			event.Type = "apply_start"
+			if strings.Contains(verb, "complete") {
+				event.Type = "apply_complete"
+			}
+			switch {
+			case strings.HasPrefix(verb, "creat"):
+				event.Action = "create"
+			case strings.HasPrefix(verb, "modif"):
+				event.Action = "update"
+			case strings.HasPrefix(verb, "destr"):
+				event.Action = "delete"
+			case strings.HasPrefix(verb, "read"):
+				event.Action = "read"
+			}
 		}
+	}
+	event.Resource = redactText(event.Resource)
+	if strings.HasSuffix(line, "{") && hclBlockStart.MatchString(line) {
+		event.Message = redactText(line)
+		return event, nil
+	}
+	index := strings.IndexByte(line, '{')
+	// An assignment may hold an array of secrets before the first nested object.
+	if strings.ContainsAny(line, ":=") {
+		if match := arrayAssignment.FindStringSubmatchIndex(line); match != nil && (index < 0 || match[2] < index) {
+			index = match[2]
+		}
+	}
+	if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") && json.Valid([]byte(line)) {
+		index = 0
+	}
+	if index >= 0 {
+		dec := json.NewDecoder(strings.NewReader(line[index:]))
+		dec.UseNumber()
+		var value any
+		prefix := line[:index]
+		if err := dec.Decode(&value); err == nil {
+			value = redactValue(value)
+			if sensitivePrefix.MatchString(prefix) {
+				value = "[REDACTED]"
+			}
+			safe, err := json.Marshal(value)
+			if err != nil {
+				return Event{}, err
+			}
+			event.JSON = safe
+			tail := line[index+int(dec.InputOffset()):]
+			if extra := strings.IndexAny(tail, "{["); extra >= 0 {
+				tail = tail[:extra] + "[REDACTED]"
+			}
+			event.Message = redactText(prefix) + string(safe) + redactText(tail)
+			return event, nil
+		}
+		event.ParseWarning = "Некорректный фрагмент JSON"
+		event.Message = redactText(prefix) + "[REDACTED]"
+	} else {
+		event.Message = redactText(line)
 	}
 	return event, nil
 }
@@ -220,6 +260,9 @@ func severity(level string) string {
 }
 
 func timestamp(value string) string {
+	if value == "" {
+		return ""
+	}
 	for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999-0700"} {
 		if parsed, err := time.Parse(layout, value); err == nil {
 			return parsed.UTC().Format(time.RFC3339Nano)

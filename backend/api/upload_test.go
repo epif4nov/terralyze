@@ -37,7 +37,7 @@ func TestUpload(t *testing.T) {
 			req := httptest.NewRequest(http.MethodPost, "/api/analyze", &body)
 			req.Header.Set("Content-Type", form.FormDataContentType())
 			resp := httptest.NewRecorder()
-			NewHandler().ServeHTTP(resp, req)
+			handler(testStore(t)).ServeHTTP(resp, req)
 			if resp.Code != tt.status {
 				t.Fatalf("status = %d, want %d", resp.Code, tt.status)
 			}
@@ -62,5 +62,25 @@ func TestUpload(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUploadCapabilitiesAndSummaryMatchContract(t *testing.T) {
+	h := handler(testStore(t))
+	var result uploadResponse
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	part, _ := form.CreateFormFile("file", "test.log")
+	_, _ = part.Write([]byte("[ERROR] failed\n[WARN] retry\n[INFO] ok\n{\"type\":\"diagnostic\",\"@message\":\"bad\"}\n"))
+	_ = form.Close()
+	request := httptest.NewRequest(http.MethodPost, "/api/analyze", &body)
+	request.Header.Set("Content-Type", form.FormDataContentType())
+	response := httptest.NewRecorder()
+	h.ServeHTTP(response, request)
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Summary["error"] != 1 || result.Summary["warning"] != 1 || result.Summary["info"] != 2 || !result.Capabilities["json"] || result.Capabilities["operations"] {
+		t.Fatalf("response %+v", result)
 	}
 }

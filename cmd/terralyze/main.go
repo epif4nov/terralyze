@@ -16,7 +16,7 @@ func main() {
 	}
 	server := http.Server{
 		Addr:              addr,
-		Handler:           api.NewHandler(),
+		Handler:           withWeb(api.NewHandler()),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       2 * time.Minute,
 		WriteTimeout:      2 * time.Minute,
