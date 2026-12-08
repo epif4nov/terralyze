@@ -12,27 +12,28 @@ export type Operation = {
 
 const secretName =
   /password|passwd|secret|token|authorization|api[_-]?key|private[_-]?key|access[_-]?key|credential|cookie/i;
+const hclBlockStart = /^\s*[+~-]?\s*(?:resource|data)\s+"[^"]+"\s+"[^"]+"\s*\{\s*$/i;
 function maskText(text: string): string {
-  return text
-    .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]")
-    .replace(
-      /((?:["']?[\w.-]*(?:password|passwd|secret|token|authorization|api[_-]?key|private[_-]?key|access[_-]?key|credential|cookie)[\w.-]*["']?)\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}]+)/gi,
+  const authorized = text.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]");
+  const uriSafe = authorized.replace(/\b([a-z][a-z0-9+.-]*:\/\/[^:/@\s]+:)[^@/\s]+(@)/gi, "$1[REDACTED]$2");
+  if (!secretName.test(uriSafe) || !/[:=]/.test(uriSafe)) return uriSafe;
+  return uriSafe.replace(
+      /((?:["']?[\w.-]*(?:password|passwd|secret|token|authorization|api[_-]?key|private[_-]?key|access[_-]?key|credential|cookie)[\w.-]*["']?)\s*[:=]\s*)("(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;}]+)/gi,
       '$1"[REDACTED]"',
     );
 }
 
 export function inspectLine(raw: string) {
-  const opening = raw.search(/[[{]/);
-  const jsonStart =
-    opening >= 0 &&
-    /^\[(?:TRACE|DEBUG|INFO|WARN(?:ING)?|ERROR)\]/i.test(raw.slice(opening))
-      ? raw.indexOf("{", opening)
-      : opening;
+  const object = raw.indexOf("{");
+  if (object >= 0 && hclBlockStart.test(raw)) return { raw: maskText(raw) };
+  const array = /(?:^|[:=])\s*(\[)(?=\s*[{"[\d\]tfn-])/.exec(raw);
+  const arrayStart = array ? array.index + array[0].length - 1 : -1;
+  const jsonStart = object < 0 ? arrayStart : arrayStart < 0 ? object : Math.min(object, arrayStart);
   if (jsonStart < 0) return { raw: maskText(raw) };
   const closing = raw[jsonStart] === "{" ? "}" : "]";
   const end = raw.lastIndexOf(closing);
   try {
-    const value = JSON.parse(raw.slice(jsonStart, end + 1), (key, v) =>
+    const parsed = JSON.parse(raw.slice(jsonStart, end + 1), (key, v) =>
       v && typeof v === "object" && v.sensitive === true
         ? { sensitive: true, value: "[REDACTED]" }
         : secretName.test(key)
@@ -41,14 +42,17 @@ export function inspectLine(raw: string) {
             ? maskText(v)
             : v,
     );
+    const prefix = raw.slice(0, jsonStart);
+    const key = /([\w.-]+)["']?\s*[:=]\s*$/.exec(prefix)?.[1];
+    const value = key && secretName.test(key) ? "[REDACTED]" : parsed;
     return {
       raw:
-        maskText(raw.slice(0, jsonStart)) +
+        maskText(prefix) +
         JSON.stringify(value) +
         maskText(raw.slice(end + 1)),
       value,
     };
   } catch {
-    return { raw: maskText(raw), warning: "Некорректный фрагмент JSON" };
+    return { raw: maskText(raw.slice(0, jsonStart)) + "{[REDACTED]", warning: "Некорректный фрагмент JSON" };
   }
 }

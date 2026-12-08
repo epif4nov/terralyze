@@ -7,11 +7,14 @@ import type { Operation } from "./log";
 
 use([BarChart, GridComponent, TooltipComponent, DataZoomComponent, CanvasRenderer]);
 const pageSize = 12;
+export type TimeBounds = { start_ms: number; end_ms: number };
 export function Timeline({
   operations,
+  bounds,
   jump,
 }: {
   operations: Operation[];
+  bounds: TimeBounds | null;
   jump: (id: string) => void;
 }) {
   const host = useRef<HTMLDivElement>(null);
@@ -19,9 +22,8 @@ export function Timeline({
   const jumpRef = useRef(jump);
   jumpRef.current = jump;
   const rows = operations.slice(page * pageSize, (page + 1) * pageSize);
-  const timed = operations.filter(op => op.duration_ms !== null && op.start && op.end);
-  const origin = timed.reduce((min, op) => Math.min(min, Date.parse(op.start!)), Infinity);
-  const end = timed.reduce((max, op) => Math.max(max, Date.parse(op.end!)), -Infinity);
+  const origin = bounds?.start_ms ?? 0;
+  const end = bounds?.end_ms ?? 0;
   useEffect(() => {
     if (!host.current || !operations.length) return;
     const visible = operations.slice(page * pageSize, (page + 1) * pageSize);

@@ -19,6 +19,7 @@ COPY --from=frontend /app/frontend/dist/ /app/public/
 
 ENV TERRALYZE_ADDR=0.0.0.0:10000
 ENV TERRALYZE_STATIC_DIR=/app/public
+ENV TERRALYZE_SESSION_DIR=/tmp/terralyze-sessions
 
 USER 65532:65532
 EXPOSE 10000

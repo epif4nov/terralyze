@@ -2,15 +2,10 @@ package api
 
 import (
 	"bufio"
-	"encoding/base64"
+	"bytes"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
-	"os"
-	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/epif4nov/terralyze/backend/parser"
@@ -26,226 +21,72 @@ type operation struct {
 	Duration *int64   `json:"duration_ms"`
 	Events   []string `json:"event_ids"`
 }
-type session struct {
-	mu      sync.RWMutex
-	expires time.Time
-	path    string
-	ops     []operation
-	gone    bool
-}
-type sessionStore struct {
-	mu       sync.RWMutex
-	sessions map[string]*session
-}
-
-func newStore() *sessionStore { return &sessionStore{sessions: make(map[string]*session)} }
-func (s *sessionStore) put(id string, entry *session) {
-	s.mu.Lock()
-	s.sessions[id] = entry
-	s.mu.Unlock()
-	time.AfterFunc(time.Until(entry.expires), func() {
-		entry.mu.Lock()
-		if !entry.gone {
-			entry.gone = true
-			_ = os.Remove(entry.path)
-			entry.ops = nil
-		}
-		entry.mu.Unlock()
-		time.AfterFunc(15*time.Minute, func() { s.mu.Lock(); delete(s.sessions, id); s.mu.Unlock() })
-	})
-}
-func (s *sessionStore) get(id string) *session {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.sessions[id]
-}
-func (s *sessionStore) serve(w http.ResponseWriter, r *http.Request) {
-	entry := s.get(r.PathValue("id"))
-	if entry == nil {
-		writeError(w, 404, "not_found", "Анализ не найден.")
-		return
-	}
-	entry.mu.Lock()
-	defer entry.mu.Unlock()
-	if !entry.gone && !time.Now().Before(entry.expires) {
-		entry.gone = true
-		_ = os.Remove(entry.path)
-		entry.ops = nil
-	}
-	if r.Method == http.MethodDelete {
-		if !entry.gone {
-			entry.gone = true
-			_ = os.Remove(entry.path)
-			entry.ops = nil
-		}
-		w.Header().Set("Cache-Control", "no-store")
-		w.WriteHeader(204)
-		return
-	}
-	if entry.gone {
-		writeError(w, 410, "analysis_expired", "Срок анализа истёк.")
-		return
-	}
-	if r.PathValue("event") != "" {
-		entry.detail(w, r.PathValue("event"))
-		return
-	}
-	limit := 100
-	if raw := r.URL.Query().Get("limit"); raw != "" {
-		n, e := strconv.Atoi(raw)
-		if e != nil || n < 1 || n > 500 {
-			writeError(w, 400, "invalid_query", "Неверный размер страницы.")
-			return
-		}
-		limit = n
-	}
-	level := r.URL.Query().Get("level")
-	query := strings.ToLower(r.URL.Query().Get("query"))
-	if level != "" && level != "error" && level != "warning" && level != "info" {
-		writeError(w, 400, "invalid_query", "Неверный уровень события.")
-		return
-	}
-	kind := r.PathValue("kind")
-	if kind == "operations" && (level != "" || query != "") {
-		writeError(w, 400, "invalid_query", "Неверный фильтр.")
-		return
-	}
-	if kind != "operations" && kind != "events" {
-		writeError(w, 404, "not_found", "Не найдено.")
-		return
-	}
-	offset := 0
-	if c := r.URL.Query().Get("cursor"); c != "" {
-		raw, e := base64.RawURLEncoding.DecodeString(c)
-		var v struct {
-			Offset int    `json:"o"`
-			Level  string `json:"l"`
-			Query  string `json:"q"`
-			Kind   string `json:"k"`
-		}
-		if e != nil || json.Unmarshal(raw, &v) != nil || v.Offset < 0 || v.Level != level || v.Query != query || v.Kind != kind {
-			writeError(w, 400, "invalid_query", "Неверный курсор.")
-			return
-		}
-		offset = v.Offset
-	}
-	items := make([]any, 0, limit)
-	next := false
-	count := 0
-	add := func(v any) {
-		if count >= offset && len(items) < limit {
-			items = append(items, v)
-		} else if count >= offset+limit {
-			next = true
-		}
-		count++
-	}
-	if kind == "operations" {
-		for _, op := range entry.ops {
-			add(op)
-			if next {
-				break
-			}
-		}
-	} else {
-		err := entry.scan(func(ev parser.Event) bool {
-			if (level == "" || ev.Severity == level) && (query == "" || strings.Contains(strings.ToLower(ev.Message+" "+ev.Resource), query)) {
-				add(ev)
-			}
-			return !next
-		})
-		if err != nil {
-			writeError(w, 500, "internal_error", "Не удалось прочитать анализ.")
-			return
-		}
-	}
-	if offset > count {
-		writeError(w, 400, "invalid_query", "Неверный курсор.")
-		return
-	}
-	var cursor any
-	if next {
-		raw, _ := json.Marshal(struct {
-			Offset int    `json:"o"`
-			Level  string `json:"l"`
-			Query  string `json:"q"`
-			Kind   string `json:"k"`
-		}{offset + limit, level, query, kind})
-		cursor = base64.RawURLEncoding.EncodeToString(raw)
-	}
-	writeJSON(w, 200, map[string]any{"items": items, "next_cursor": cursor})
-}
-func (s *session) scan(f func(parser.Event) bool) error {
-	file, e := os.Open(s.path)
-	if e != nil {
-		return e
-	}
-	defer file.Close()
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 32768), 8<<20)
-	for scanner.Scan() {
-		var v parser.Event
-		if e = json.Unmarshal(scanner.Bytes(), &v); e != nil {
-			return e
-		}
-		if !f(v) {
-			break
-		}
-	}
-	return scanner.Err()
-}
-func (s *session) detail(w http.ResponseWriter, id string) {
-	found := false
-	err := s.scan(func(ev parser.Event) bool {
-		if ev.ID == id {
-			found = true
-			writeJSON(w, 200, ev)
-			return false
-		}
-		return true
-	})
-	if err != nil {
-		writeError(w, 500, "internal_error", "Не удалось прочитать анализ.")
-		return
-	}
-	if !found {
-		writeError(w, 404, "not_found", "Событие не найдено.")
-	}
-}
 
 var errStorageLimit = errors.New("analysis storage limit exceeded")
 
 type builder struct {
-	file    *os.File
-	written int64
-	pending *parser.Event
-	ops     []operation
-	active  map[string]int
-	hasJSON bool
+	files             *sessionFiles
+	data, search      *bufio.Writer
+	entries           []eventIndex
+	written, searched int64
+	pending           *parser.Event
+	ops               []operation
+	active            map[string]int
+	hasJSON           bool
 }
 
-func newBuilder() (*builder, error) {
-	f, e := os.CreateTemp("", "terralyze-analysis-*.jsonl")
-	if e != nil {
-		return nil, e
+func (s *sessionStore) newBuilder() (*builder, error) {
+	files, err := s.createFiles()
+	if err != nil {
+		return nil, err
 	}
-	return &builder{file: f, active: make(map[string]int)}, nil
+	return &builder{files: files, data: bufio.NewWriterSize(files.data, 64<<10), search: bufio.NewWriterSize(files.search, 64<<10), active: make(map[string]int)}, nil
 }
+
 func (b *builder) flush() error {
-	if b.pending == nil {
+	ev := b.pending
+	if ev == nil {
 		return nil
 	}
-	raw, e := json.Marshal(b.pending)
-	if e != nil {
-		return e
+	raw, err := json.Marshal(ev)
+	if err != nil {
+		return err
 	}
-	if b.written+int64(len(raw))+1 > 250_000_000 {
+	key := strings.ToLower(ev.Message + " " + ev.Resource)
+	size := int64(len(raw) + 1 + len(key))
+	if b.files.reserved+size > 250_000_000 {
 		return errStorageLimit
 	}
-	n, e := fmt.Fprintln(b.file, string(raw))
-	b.written += int64(n)
+	if !b.files.reserve(size) {
+		return errStoreFull
+	}
+	b.entries = append(b.entries, eventIndex{line: int32(ev.Line), data: int32(b.written), search: int32(b.searched), level: levelCode(ev.Severity)})
+	if _, err = b.data.Write(raw); err != nil {
+		return err
+	}
+	if err = b.data.WriteByte('\n'); err != nil {
+		return err
+	}
+	if _, err = b.search.WriteString(key); err != nil {
+		return err
+	}
+	b.written += int64(len(raw) + 1)
+	b.searched += int64(len(key))
 	b.pending = nil
-	return e
+	return nil
+}
+
+func (b *builder) finish() error {
+	if err := b.flush(); err != nil {
+		return err
+	}
+	if err := b.data.Flush(); err != nil {
+		return err
+	}
+	if err := b.search.Flush(); err != nil {
+		return err
+	}
+	return b.files.close()
 }
 func (b *builder) add(e parser.Event) error {
 	if len(e.JSON) > 0 {
@@ -298,7 +139,7 @@ func (b *builder) add(e parser.Event) error {
 	if b.pending != nil && e.OperationID == "" && b.pending.OperationID == "" &&
 		b.pending.Type == e.Type && b.pending.Message == e.Message &&
 		b.pending.Severity == e.Severity && b.pending.Resource == e.Resource &&
-		b.pending.Timestamp == e.Timestamp && string(b.pending.JSON) == string(e.JSON) &&
+		b.pending.Timestamp == e.Timestamp && bytes.Equal(b.pending.JSON, e.JSON) &&
 		e.Line == b.pending.LineEnd+1 {
 		b.pending.LineEnd = e.Line
 		b.pending.RepeatCount++

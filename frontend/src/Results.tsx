@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Operation, Severity } from "./log";
-import { Timeline } from "./Timeline";
+import { Timeline, type TimeBounds } from "./Timeline";
 
 type Event = {
   event_id: string;
@@ -14,7 +14,12 @@ type Event = {
   json?: unknown;
   parse_warning?: string;
 };
-type Page<T> = { items: T[]; next_cursor: string | null };
+type Page<T> = {
+  items: T[];
+  next_cursor: string | null;
+  prev_cursor?: string | null;
+  page_number?: number;
+};
 const labels: Record<Severity, string> = {
   error: "Ошибки",
   warning: "Предупреждения",
@@ -56,6 +61,7 @@ export function Results({
   const [query, setQuery] = useState("");
   const [applied, setApplied] = useState("");
   const [cursor, setCursor] = useState<string | null>(null);
+  const [around, setAround] = useState<string | null>(null);
   const [history, setHistory] = useState<(string | null)[]>([]);
   const [events, setEvents] = useState<Page<Event>>({
     items: [],
@@ -64,9 +70,13 @@ export function Results({
   const [problems, setProblems] = useState<Event[]>([]);
   const [problemCount, setProblemCount] = useState(0);
   const [selected, setSelected] = useState<Event>();
-  const [operations, setOperations] = useState<Operation[]>([]);
+  const [opPage, setOpPage] = useState<Page<Operation> & { time_bounds: TimeBounds | null }>({
+    items: [],
+    next_cursor: null,
+    time_bounds: null,
+  });
   const [opsCursor, setOpsCursor] = useState<string | null>(null);
-  const [opsNext, setOpsNext] = useState<string | null>(null);
+  const opsNext = opPage.next_cursor;
   const [error, setError] = useState("");
   const expired = useRef(onExpired);
   expired.current = onExpired;
@@ -86,6 +96,7 @@ export function Results({
     const timer = setTimeout(() => {
       setApplied(query);
       setCursor(null);
+      setAround(null);
       setHistory([]);
     }, 250);
     return () => clearTimeout(timer);
@@ -96,16 +107,21 @@ export function Results({
     if (level) params.set("level", level);
     if (applied) params.set("query", applied);
     if (cursor) params.set("cursor", cursor);
+    if (around) params.set("around", around);
     get<Page<Event>>("/events?" + params, controller.signal)
       .then((result) => {
         setEvents(result);
+        if (around) {
+          setSelected(result.items.find(e => e.event_id === around));
+          document.getElementById("events")?.scrollIntoView();
+        }
         setError("");
       })
       .catch((e) => {
         if (e.name !== "AbortError") setError(e.message);
       });
     return () => controller.abort();
-  }, [analysisId, level, applied, cursor]);
+  }, [analysisId, level, applied, cursor, around]);
   useEffect(() => {
     const controller = new AbortController();
     Promise.all([
@@ -128,48 +144,25 @@ export function Results({
     const controller = new AbortController();
     const params = new URLSearchParams({ limit: "500" });
     if (opsCursor) params.set("cursor", opsCursor);
-    get<Page<Operation>>("/operations?" + params, controller.signal)
+    get<Page<Operation> & {time_bounds: TimeBounds | null}>("/operations?" + params, controller.signal)
       .then((p) => {
-        setOperations(p.items);
-        setOpsNext(p.next_cursor);
+        setOpPage(p);
       })
       .catch((e) => {
         if (e.name !== "AbortError") setError(e.message);
       });
     return () => controller.abort();
   }, [analysisId, opsCursor]);
-  async function selectEvent(id: string) {
-    try {
-      setSelected(await get<Event>("/events/" + encodeURIComponent(id)));
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  }
-  async function jump(id: string) {
-    try {
-      const target = await get<Event>("/events/" + encodeURIComponent(id));
-      setLevel("");
-      setQuery("");
-      setApplied("");
-      setSelected(target);
-      let current: string | null = null;
-      const prior: (string | null)[] = [];
-      do {
-        const params = new URLSearchParams({ limit: "40" });
-        if (current) params.set("cursor", current);
-        const page = await get<Page<Event>>("/events?" + params);
-        if (page.items.some((item) => item.event_id === id)) {
-          setHistory(prior);
-          setCursor(current);
-          setEvents(page);
-          document.getElementById("events")?.scrollIntoView();
-          return;
-        }
-        prior.push(current);
-        current = page.next_cursor;
-      } while (current);
-    } catch (e) {
-      setError((e as Error).message);
+  function jump(id: string) {
+    setLevel("");
+    setQuery("");
+    setApplied("");
+    setHistory([]);
+    setCursor(null);
+    setAround(id);
+    if (id === around) {
+      setSelected(events.items.find(e => e.event_id === id));
+      document.getElementById("events")?.scrollIntoView();
     }
   }
   return (
@@ -177,7 +170,8 @@ export function Results({
       {error && <p role="alert">{error}</p>}
       <Timeline
         key={opsCursor ?? "first"}
-        operations={operations}
+        operations={opPage.items}
+        bounds={opPage.time_bounds}
         jump={jump}
       />
       {opsNext && (
@@ -249,6 +243,7 @@ export function Results({
             onClick={() => {
               setLevel(key);
               setCursor(null);
+              setAround(null);
               setHistory([]);
             }}
           >
@@ -272,6 +267,7 @@ export function Results({
             onChange={(e) => {
               setLevel(e.target.value);
               setCursor(null);
+              setAround(null);
               setHistory([]);
             }}
           >
@@ -290,7 +286,7 @@ export function Results({
             className={"event " + e.severity}
             key={e.event_id}
             aria-pressed={e.event_id === selected?.event_id}
-            onClick={() => selectEvent(e.event_id)}
+            onClick={() => setSelected(e)}
           >
             <span>
               Стр. {e.line_no}
@@ -308,22 +304,24 @@ export function Results({
             </span>
           </button>
         ))}
-        {(history.length > 0 || events.next_cursor) && (
+        {(history.length > 0 || events.prev_cursor || events.next_cursor) && (
           <nav>
             <button
-              disabled={!history.length}
+              disabled={!history.length && !events.prev_cursor}
               onClick={() => {
-                setCursor(history[history.length - 1]);
+                setAround(null);
+                setCursor(events.prev_cursor ?? history[history.length - 1] ?? null);
                 setHistory(history.slice(0, -1));
               }}
             >
               Назад
             </button>
-            {history.length + 1}
+            {events.page_number ?? history.length + 1}
             <button
               disabled={!events.next_cursor}
               onClick={() => {
-                setHistory([...history, cursor]);
+                setAround(null);
+                if (!events.page_number) setHistory([...history, cursor]);
                 setCursor(events.next_cursor);
               }}
             >

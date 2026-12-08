@@ -16,6 +16,7 @@ RUN CGO_ENABLED=0 go build -o /terralyze ./cmd/terralyze
 FROM alpine:3.21 AS api
 COPY --from=backend /terralyze /usr/local/bin/terralyze
 ENV TERRALYZE_ADDR=0.0.0.0:8080
+ENV TERRALYZE_SESSION_DIR=/tmp/terralyze-sessions
 USER 65532:65532
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/terralyze"]
