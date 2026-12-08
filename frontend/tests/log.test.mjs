@@ -14,3 +14,50 @@ test("Маскирование текстовых данных и предупр
   assert.doesNotMatch(inspectLine("Error token=secret").raw, /secret/);
   assert.match(inspectLine('{"broken":').warning, /JSON/);
 });
+
+test("До отправки скрываются чувствительные контейнеры и неполный JSON", () => {
+  for (const line of [
+    'password={"nested":"privateValue"}',
+    '[INFO] token=[{"data":"privateValue"}]',
+    '{"x":{"sensitive":true,"value":"privateValue"}',
+    '{"a":[{"api_key":"privateValue"},{"sensitive":true,"value":["privateValue"]}]}',
+  ]) assert.doesNotMatch(inspectLine(line).raw, /privateValue/);
+});
+
+test("Открывающая скобка блока Terraform не считается повреждённым JSON", () => {
+  const line = '  + resource "terraform_data" "demo" {';
+  const result = inspectLine(line);
+  assert.equal(result.raw, line);
+  assert.equal(result.warning, undefined);
+  assert.doesNotMatch(inspectLine('password={"value":"privateValue"').raw, /privateValue/);
+});
+
+test("Переменные Terraform и облачные ключи скрыты до отправки", () => {
+  for (const line of [
+    'TF_VAR_password="insideTerraformValue"',
+    'AWS_ACCESS_KEY_ID=insideAccessKey',
+    'AWS_SECRET_ACCESS_KEY=insideSecretKey',
+    'Authorization: Bearer insideBearer',
+  ]) assert.doesNotMatch(inspectLine(line).raw, /inside/);
+});
+
+test("Учётные данные URL и Cookie скрыты до отправки", () => {
+  for (const line of [
+    'https://admin:FakePassword123@example.com',
+    'postgres://admin:FakePassword123@localhost:5432/db',
+    'Cookie: session=FakeSession123',
+  ]) assert.doesNotMatch(inspectLine(line).raw, /FakePassword123|FakeSession123/);
+});
+
+test("SEC-01: семь строк приложенного test-secrets.log", () => {
+  const rows = [
+    ['password=TestPassword123', 'TestPassword123'],
+    ['token=TestToken123456', 'TestToken123456'],
+    ['Authorization: Bearer FakeToken123456', 'FakeToken123456'],
+    ['api_key=FakeApiKey123456', 'FakeApiKey123456'],
+    ['https://admin:FakePassword123@example.com', 'FakePassword123'],
+    ['Cookie: session=FakeSession123', 'FakeSession123'],
+    ['postgres://admin:FakePassword123@localhost:5432/db', 'FakePassword123'],
+  ];
+  for (const [line, secret] of rows) assert.doesNotMatch(inspectLine(line).raw, new RegExp(secret));
+});
