@@ -168,7 +168,7 @@ function App() {
           >
             ☰
           </button>
-          <strong>TerraLyze</strong>
+          <strong className="brand"><svg viewBox="0 0 64 64" aria-hidden="true"><path d="M8 47 20 24l9 15 9-22 18 30H8Z"/><circle cx="49" cy="15" r="3"/></svg>TerraLyze</strong>
           <span>Анализ логов Terraform</span>
         </div>
       </header>
@@ -206,6 +206,7 @@ function App() {
                 }}
               >
                 <div>
+                  <img className="home-logo" src="/logo.svg" alt="TerraLyze" />
                   <h1>{file ? file.name : "Загрузите Terraform-лог"}</h1>
                   <p>
                     {file
