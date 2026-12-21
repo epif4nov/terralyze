@@ -14,11 +14,12 @@ const secretName =
   /password|passwd|secret|token|authorization|api[_-]?key|private[_-]?key|access[_-]?key|credential|cookie/i;
 const hclBlockStart = /^\s*[+~-]?\s*(?:resource|data)\s+"[^"]+"\s+"[^"]+"\s*\{\s*$/i;
 function maskText(text: string): string {
-  const authorized = text.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]");
+  const cookies = text.replace(/\b((?:set-)?cookie\s*[:=]\s*)[^\r\n]*/gi, "$1[REDACTED]");
+  const authorized = cookies.replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, "$1 [REDACTED]");
   const uriSafe = authorized.replace(/\b([a-z][a-z0-9+.-]*:\/\/[^:/@\s]+:)[^@/\s]+(@)/gi, "$1[REDACTED]$2");
   if (!secretName.test(uriSafe) || !/[:=]/.test(uriSafe)) return uriSafe;
   return uriSafe.replace(
-      /((?:["']?[\w.-]*(?:password|passwd|secret|token|authorization|api[_-]?key|private[_-]?key|access[_-]?key|credential|cookie)[\w.-]*["']?)\s*[:=]\s*)("(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;}]+)/gi,
+      /(?<![\w.-])((?:["']?[\w.-]*(?:password|passwd|secret|token|authorization|api[_-]?key|private[_-]?key|access[_-]?key|credential|cookie)[\w.-]*["']?)\s*[:=]\s*)("(?:\\.|[^"\\])*(?:"|$)|'(?:\\.|[^'\\])*(?:'|$)|[^\s,;}]+)/gi,
       '$1"[REDACTED]"',
     );
 }

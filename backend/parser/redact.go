@@ -14,7 +14,12 @@ var sensitivePrefix = regexp.MustCompile(assignmentPrefix + `$`)
 var authorization = regexp.MustCompile(`(?i)\b(bearer|basic)\s+[a-z0-9._~+/=-]+`)
 var credentialURI = regexp.MustCompile(`(?i)\b([a-z][a-z0-9+.-]*://[^:/@\s]+:)[^@/\s]+(@)`)
 
+var cookieHeader = regexp.MustCompile(`(?i)\b((?:set-)?cookie\s*[:=]\s*)[^\r\n]*`)
+
 func redactText(value string) string {
+	if strings.ContainsAny(value, "cC") {
+		value = cookieHeader.ReplaceAllString(value, "${1}[REDACTED]")
+	}
 	if strings.ContainsAny(value, "bB") {
 		value = authorization.ReplaceAllString(value, "$1 [REDACTED]")
 	}

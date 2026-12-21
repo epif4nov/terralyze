@@ -58,6 +58,8 @@ func timelineBounds(ops []operation) *timeBounds {
 }
 
 type pageCursor struct {
+	Mode    string `json:"m,omitempty"`
+	Exclude string `json:"x,omitempty"`
 	Offset int    `json:"o"`
 	Level  string `json:"l"`
 	Query  string `json:"q"`
@@ -144,7 +146,12 @@ func (s *sessionStore) serve(w http.ResponseWriter, r *http.Request) {
 	level := params.Get("level")
 	query := strings.ToLower(params.Get("query"))
 	around := params.Get("around")
-	if len(query) > 1024 || (level != "" && levelCode(level) == 0) || (kind == "operations" && (level != "" || query != "" || around != "")) || (around != "" && (level != "" || query != "" || params.Has("cursor"))) {
+	mode := params.Get("mode")
+	exclude := strings.ToLower(params.Get("exclude"))
+	if (mode != "" && mode != "all" && mode != "any") ||
+		((mode != "" || exclude != "") && (kind != "events" || around != "")) ||
+		(mode != "" && len(strings.Fields(query)) > 16) || len(exclude) > 1024 ||
+		len(query) > 1024 || (level != "" && levelCode(level) == 0) || (kind == "operations" && (level != "" || query != "" || around != "")) || (around != "" && (level != "" || query != "" || params.Has("cursor"))) {
 		invalid()
 		return
 	}
@@ -157,7 +164,7 @@ func (s *sessionStore) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	cursor := pageCursor{Level: level, Query: query, Kind: kind}
+	cursor := pageCursor{Mode: mode, Exclude: exclude, Level: level, Query: query, Kind: kind}
 	start, ok := cursor.offset(params.Get("cursor"))
 	if !ok {
 		invalid()
@@ -192,7 +199,7 @@ func (s *sessionStore) serve(w http.ResponseWriter, r *http.Request) {
 		invalid()
 		return
 	}
-	indices, next, err := e.matches(r.Context(), start, limit, levelCode(level), query)
+	indices, next, err := e.matches(r.Context(), start, limit, levelCode(level), query, mode, exclude)
 	if err != nil {
 		if !errors.Is(err, context.Canceled) {
 			fail()
@@ -210,7 +217,7 @@ func (s *sessionStore) serve(w http.ResponseWriter, r *http.Request) {
 		after = cursor.at(next)
 	}
 	meta := map[string]any{"next_cursor": after}
-	if level == "" && query == "" {
+	if level == "" && query == "" && exclude == "" {
 		if start > 0 {
 			before = cursor.at(max(0, start-limit))
 		}
@@ -243,10 +250,10 @@ func (e *session) record(f *os.File, i int) *io.SectionReader {
 
 // The cursor points to the first unread match. Search reads normalized keys
 // sequentially from that position; only returned records touch the JSON file.
-func (e *session) matches(ctx context.Context, start, limit int, level byte, query string) ([]int, int, error) {
+func (e *session) matches(ctx context.Context, start, limit int, level byte, query, mode, exclude string) ([]int, int, error) {
 	var in *bufio.Reader
 	var buf []byte
-	if query != "" {
+	if query != "" || exclude != "" {
 		f, err := os.Open(e.files.search.Name())
 		if err != nil {
 			return nil, -1, err
@@ -258,7 +265,11 @@ func (e *session) matches(ctx context.Context, start, limit int, level byte, que
 		in = bufio.NewReaderSize(f, 64<<10)
 	}
 	hits := make([]int, 0, limit)
-	needle := []byte(query)
+	needles := [][]byte{[]byte(query)}
+	if mode != "" {
+		needles = bytes.Fields([]byte(query))
+	}
+	blocked := []byte(exclude)
 	for i := start; i < len(e.entries)-1; i++ {
 		if i%128 == 0 && ctx.Err() != nil {
 			return nil, -1, ctx.Err()
@@ -273,7 +284,17 @@ func (e *session) matches(ctx context.Context, start, limit int, level byte, que
 			if _, err := io.ReadFull(in, buf); err != nil {
 				return nil, -1, err
 			}
-			if !bytes.Contains(buf, needle) {
+			if len(blocked) > 0 && bytes.Contains(buf, blocked) {
+				continue
+			}
+			match := mode != "any" || len(needles) == 0
+			for _, term := range needles {
+				match = bytes.Contains(buf, term)
+				if match == (mode == "any") {
+					break
+				}
+			}
+			if !match {
 				continue
 			}
 		}

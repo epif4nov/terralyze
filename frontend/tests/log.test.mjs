@@ -61,3 +61,18 @@ test("SEC-01: семь строк приложенного test-secrets.log", ()
   ];
   for (const [line, secret] of rows) assert.doesNotMatch(inspectLine(line).raw, new RegExp(secret));
 });
+
+test("Весь заголовок Cookie и Set-Cookie скрыт, включая вторую пару", () => {
+  for (const header of ["Cookie", "Set-Cookie"]) {
+    const result = inspectLine(header + ": sid=FAKE_A; csrf=FAKE_B");
+    assert.doesNotMatch(result.raw, /FAKE_/);
+    assert.match(result.raw, /REDACTED/);
+  }
+});
+test("Вложенный JSON сохраняет адрес ресурса и скрывает значения", () => {
+  const data = {addr:"vm.prod", rows:[{token:"FAKE_A"}, {sensitive:true,value:["FAKE_B"]},
+    {url:"https://demo:FAKE_C@host"}, {notes:"TF_VAR_password=FAKE_D"}]};
+  const result = inspectLine(JSON.stringify(data));
+  assert.doesNotMatch(result.raw, /FAKE_/);
+  assert.equal(JSON.parse(result.raw).addr,"vm.prod");
+});

@@ -58,6 +58,9 @@ export function Results({
   onExpired: () => void;
 }) {
   const [level, setLevel] = useState("");
+  const [mode, setMode] = useState("");
+  const [exclude, setExclude] = useState("");
+  const [blocked, setBlocked] = useState("");
   const [query, setQuery] = useState("");
   const [applied, setApplied] = useState("");
   const [cursor, setCursor] = useState<string | null>(null);
@@ -92,20 +95,24 @@ export function Results({
     return response.json();
   }
   useEffect(() => {
-    if (query === applied) return;
+    if (query === applied && exclude === blocked) return;
     const timer = setTimeout(() => {
       setApplied(query);
+      setBlocked(exclude);
+      setSelected(undefined);
       setCursor(null);
       setAround(null);
       setHistory([]);
     }, 250);
     return () => clearTimeout(timer);
-  }, [query, applied]);
+  }, [query, applied, exclude, blocked]);
   useEffect(() => {
     const controller = new AbortController();
     const params = new URLSearchParams({ limit: "40" });
     if (level) params.set("level", level);
     if (applied) params.set("query", applied);
+    if (mode && applied) params.set("mode", mode);
+    if (blocked) params.set("exclude", blocked);
     if (cursor) params.set("cursor", cursor);
     if (around) params.set("around", around);
     get<Page<Event>>("/events?" + params, controller.signal)
@@ -121,7 +128,7 @@ export function Results({
         if (e.name !== "AbortError") setError(e.message);
       });
     return () => controller.abort();
-  }, [analysisId, level, applied, cursor, around]);
+  }, [analysisId, level, applied, mode, blocked, cursor, around]);
   useEffect(() => {
     const controller = new AbortController();
     Promise.all([
@@ -155,6 +162,9 @@ export function Results({
   }, [analysisId, opsCursor]);
   function jump(id: string) {
     setLevel("");
+    setMode("");
+    setExclude("");
+    setBlocked("");
     setQuery("");
     setApplied("");
     setHistory([]);
@@ -279,6 +289,26 @@ export function Results({
             ))}
           </select>
         </div>
+        <div className="filters">
+          <input type="search" aria-label="Исключить фразу" placeholder="Исключить фразу"
+            value={exclude} onChange={(e) => setExclude(e.target.value)} />
+          <select aria-label="Режим поиска" value={mode} onChange={(e) => {
+            setMode(e.target.value);
+            setCursor(null);
+            setAround(null);
+            setSelected(undefined);
+            setHistory([]);
+          }}>
+            <option value="">Точная фраза</option>
+            <option value="all">Все слова (до 16)</option>
+            <option value="any">Любое слово (до 16)</option>
+          </select>
+        </div>
+        <button type="button" onClick={() => {
+          setLevel(""); setMode(""); setQuery(""); setApplied("");
+          setExclude(""); setBlocked(""); setCursor(null); setAround(null);
+          setHistory([]); setSelected(undefined);
+        }}>Сбросить фильтры</button>
         {!events.items.length && <p>Подходящих событий нет.</p>}
         {events.items.map((e) => (
           <button
