@@ -16,7 +16,7 @@
 | Метод и путь | Вход | Успех |
 |---|---|---|
 | `POST /api/analyze` | `multipart/form-data`, ровно один файл в поле `file` | `201`: `analysis_id`, `expires_at` (RFC 3339), `summary`, `capabilities` |
-| `GET /api/analyses/{id}/events` | `cursor`, `limit`, `level` по значениям `severity`, `query` | `200`: `items`, `next_cursor` |
+| `GET /api/analyses/{id}/events` | `cursor`, `limit`, `level` по значениям `severity`, `query`, `mode`, `exclude` | `200`: `items`, `next_cursor` |
 | `GET /api/analyses/{id}/events/{event_id}` | Идентификатор записи | `200`: один объект события с деталями |
 | `GET /api/analyses/{id}/operations` | `cursor`, `limit` | `200`: `items`, `next_cursor` |
 | `DELETE /api/analyses/{id}` | Идентификатор сессии | `204` без тела, в том числе при повторе |
@@ -50,3 +50,7 @@ POST возвращает только идентификатор, срок, с�
 | 500 | `internal_error` | Внутренняя ошибка |
 
 [Примеры JSON](api-examples.json) содержат отдельные тела ответов для загрузки, страниц, деталей и ошибки.
+
+### Расширенный поиск событий
+
+Без mode параметр query задаёт буквальную подстроку. mode=all требует все части запроса, mode=any — хотя бы одну. Разделитель — пробельные символы, максимум 16 частей. exclude исключает одну буквальную подстроку и может использоваться отдельно. Регистр игнорируется. Для query и exclude лимит каждого поля 1024 байта после приведения регистра. Параметры входят в курсор и несовместимы с around и запросом операций. При смене фильтров начать с первой страницы. Не передавать секреты в URL.
